@@ -109,10 +109,10 @@ class AiImageGeneratorBackendApplicationTests {
         JsonNode completed = awaitJob(otherDevice, id);
         assertEquals(id, json(send("GET", "/jobs", otherDevice, null, 200)).get(0).path("id").asText());
         assertEquals("wan", completed.path("model").asText());
-        assertEquals("standard", completed.path("resolution").asText());
+        assertEquals("1K", completed.path("resolution").asText());
         assertNotNull(WAN.get());
         assertEquals("wan2.7-image-pro", WAN.get().path("model").asText());
-        assertEquals("1384*1038", WAN.get().path("parameters").path("size").asText());
+        assertEquals("1180*885", WAN.get().path("parameters").path("size").asText());
         assertEquals(3, WAN.get().path("parameters").path("bbox_list").size());
         assertEquals(40, WAN.get().path("parameters").path("bbox_list").get(0).get(0).get(0).asInt());
         assertEquals(320, ImageIO.read(new ByteArrayInputStream(
@@ -122,17 +122,19 @@ class AiImageGeneratorBackendApplicationTests {
 
         JsonNode edit = json(send("POST", "/jobs", otherDevice, Map.of(
                 "parentId", id, "fabricId", fabric, "sheerId", sheer, "model", "qwen", "prompt", "调整褶皱",
-                "ratio", "9:16", "resolution", "high"), 202));
+                "ratio", "9:16", "resolution", "2K"), 202));
         JsonNode version = awaitJob(otherDevice, edit.path("id").asText());
         assertEquals(id, version.path("parentId").asText());
         assertEquals(scene, version.path("sceneId").asText());
-        assertEquals("high", version.path("resolution").asText());
+        assertEquals("2K", version.path("resolution").asText());
         assertEquals("qwen-image-2.1-pro", QWEN.get().path("model").asText());
-        assertEquals("1350*2400", QWEN.get().path("parameters").path("size").asText());
+        assertEquals("1530*2720", QWEN.get().path("parameters").path("size").asText());
         assertEquals(5, QWEN.get().path("input").path("messages").get(0).path("content").size());
         JsonNode inherited = json(send("POST", "/jobs", otherDevice, Map.of(
-                "parentId", version.path("id").asText(), "model", "qwen", "prompt", "保持布纹"), 202));
-        assertEquals("high", awaitJob(otherDevice, inherited.path("id").asText()).path("resolution").asText());
+                "parentId", version.path("id").asText(), "model", "qwen", "prompt", "保持布纹",
+                "ratio", "original-v"), 202));
+        assertEquals("2K", awaitJob(otherDevice, inherited.path("id").asText()).path("resolution").asText());
+        assertEquals("1773*2364", QWEN.get().path("parameters").path("size").asText());
 
         String personId = person.path("id").asText();
         send("POST", "/employees/" + personId + "/password", admin, Map.of("password", "employee-reset"), 204);

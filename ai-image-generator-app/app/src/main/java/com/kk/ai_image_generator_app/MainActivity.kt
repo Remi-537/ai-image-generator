@@ -1,6 +1,7 @@
 package com.kk.ai_image_generator_app
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,6 +20,8 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputFilter
 import android.text.InputType
+import android.transition.Fade
+import android.transition.TransitionManager
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
@@ -31,6 +34,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -64,7 +68,8 @@ class MainActivity : AppCompatActivity() {
     private val blueRipple = ColorStateList.valueOf(0x18245CB3)
     private val ratios = linkedMapOf("original" to "沿用照片", "1:1" to "1:1", "4:3" to "4:3",
         "3:4" to "3:4", "16:9" to "16:9", "9:16" to "9:16")
-    private val resolutions = linkedMapOf("standard" to "标准", "high" to "高清")
+    private val ratioFamilies = listOf("original", "1:1", "4:3", "16:9")
+    private val directions = linkedMapOf("source" to "跟随照片", "landscape" to "横屏", "portrait" to "竖屏")
     private val models = linkedMapOf("auto" to "自动", "wan" to "万相", "qwen" to "千问")
     private val repo by lazy { CurtainRepository(applicationContext) }
     private val main = Handler(Looper.getMainLooper())
@@ -78,6 +83,7 @@ class MainActivity : AppCompatActivity() {
     private var session: Session? = null
     private var jobs = emptyList<Job>()
     private var screen = Screen.LOGIN
+    private var renderedScreen: Screen? = null
     private var detailId: String? = null
     private var compare = false
     private var draft = Draft()
@@ -110,6 +116,7 @@ class MainActivity : AppCompatActivity() {
                 Slot.SCENE -> {
                     target.scene = it
                     target.region = null
+                    target.sceneSize = null
                 }
                 Slot.FABRIC -> target.fabric = it
                 Slot.SHEER -> target.sheer = it
@@ -232,7 +239,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLogin(message: String = "") {
         screen = Screen.LOGIN
-        root.removeAllViews()
+        clearPage()
         val (scroll, content) = column()
         root.addView(scroll)
         content.addView(text("帘景", 34, ink, true), spaced(28, 26))
@@ -245,6 +252,8 @@ class MainActivity : AppCompatActivity() {
         content.addView(password, spaced(12))
         val error = text(message, 14, Color.rgb(149, 48, 38))
         content.addView(error, spaced(8))
+        val progress = loadingBar("正在登录").apply { visibility = View.GONE }
+        content.addView(progress, spaced(8))
         content.addView(button("登录", true) { control ->
             val user = name.text.toString().trim()
             val secret = password.text.toString()
@@ -256,9 +265,11 @@ class MainActivity : AppCompatActivity() {
             error.text = ""
             allowLocalNetwork { granted ->
                 if (granted) {
+                    progress.visibility = View.VISIBLE
                     work({ repo.login(user, secret) }, ::enter, {
                         error.text = it
                         control.isEnabled = true
+                        progress.visibility = View.GONE
                     })
                 } else {
                     error.text = "未授权访问本地网络"
@@ -273,7 +284,7 @@ class MainActivity : AppCompatActivity() {
         historyReturn = null
         header("帘景")
         val (scroll, content) = column()
-        val placement = flatRow("效果生成") { openForm(null) }
+        val placement = flatRow("窗帘效果生成") { openForm(null) }
         placement.textSize = 19f
         content.addView(placement, LinearLayout.LayoutParams(-1, dp(60)).apply { topMargin = dp(4) })
         content.addView(separator())
@@ -310,8 +321,14 @@ class MainActivity : AppCompatActivity() {
         val offset = old?.getChildAt(0)?.top ?: 0
         header("历史记录", ::backFromHistory)
         if (jobs.isEmpty()) {
-            val empty = text(if (syncing || restoring) "正在同步方案…" else "暂无方案", 16, muted)
-            empty.gravity = Gravity.CENTER
+            val empty = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                if (syncing || restoring) addView(loadingSpinner("正在同步方案"), LinearLayout.LayoutParams(dp(30), dp(30)))
+                addView(text(if (syncing || restoring) "正在同步方案…" else "暂无方案", 16, muted).apply {
+                    gravity = Gravity.CENTER
+                }, spaced(0, 8))
+            }
             root.addView(empty, LinearLayout.LayoutParams(-1, 0, 1f))
             return
         }
@@ -468,9 +485,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun openForm(parent: Job?, retry: Job? = null) {
         val source = retry ?: parent
+        val resolution = when (source?.resolution) {
+            "2K", "high" -> "2K"
+            else -> "1K"
+        }
         draft = Draft(parent = retry?.parentId ?: parent?.id, returnJobId = source?.id, scene = source?.sceneId,
-            fabric = source?.fabricId, sheer = source?.sheerId, ratio = source?.ratio ?: "original",
-            resolution = source?.resolution ?: "standard", model = retry?.model ?: "auto",
+            fabric = source?.fabricId, sheer = source?.sheerId,
+            ratio = OutputSize.ratioFamily(source?.ratio ?: "original"),
+            direction = OutputSize.direction(source?.ratio ?: "original"),
+            resolution = resolution, model = retry?.model ?: "auto",
             prompt = source?.prompt.orEmpty(), region = retry?.region)
         screen = Screen.FORM
         formScroll = null
@@ -494,8 +517,16 @@ class MainActivity : AppCompatActivity() {
         header(title, ::backFromForm, action = if (isPlacement) "历史记录" else null, click = { openHistory() })
         val (scroll, content) = column()
         val base = scenePath()
+        val target = draft
+        val parameters = LinearLayout(this)
         content.addView(text(if (draft.parent == null) "现场照片" else "当前效果图", 17, ink, true), spaced(9, 4))
-        val scene = photoTile(Slot.SCENE, base, true)
+        val scene = photoTile(Slot.SCENE, base, true) { photo ->
+            val size = photo.width to photo.height
+            if (draft === target && screen == Screen.FORM && scenePath() == base && target.sceneSize != size) {
+                target.sceneSize = size
+                renderParameters(parameters)
+            }
+        }
         (scene.layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(5)
         content.addView(scene)
         if (base != null) {
@@ -505,10 +536,8 @@ class MainActivity : AppCompatActivity() {
         materials.addView(material(Slot.FABRIC, "布帘", draft.fabric), weighted(10))
         materials.addView(material(Slot.SHEER, "纱帘", draft.sheer), weighted(0))
         content.addView(materials, spaced(17))
-        content.addView(text("画幅", 16, ink, true), spaced(7))
-        content.addView(choice(ratios, draft.ratio, "画幅") { draft.ratio = it }, spaced(13))
-        content.addView(text("分辨率", 16, ink, true), spaced(7))
-        content.addView(choice(resolutions, draft.resolution, "分辨率") { draft.resolution = it }, spaced(13))
+        renderParameters(parameters)
+        content.addView(parameters, spaced(13))
         content.addView(text("效果要求", 16, ink, true), spaced(7))
         val description = input("选填", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
         description.minLines = 2
@@ -531,13 +560,67 @@ class MainActivity : AppCompatActivity() {
         formScroll = scroll
         if (offset > 0) scroll.post { scroll.scrollTo(0, offset) }
         val footer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(surface)
             setPadding(dp(20), dp(9), dp(20), dp(10))
         }
+        if (draft.submitting) footer.addView(loadingBar("正在提交"), spaced(6))
         val generate = button(if (draft.submitting) "正在提交…" else "生成效果图", true) { submit() }
         generate.isEnabled = !draft.submitting && draft.uploading == null && draft.scene != null
         footer.addView(generate, LinearLayout.LayoutParams(-1, dp(48)))
         root.addView(footer)
+    }
+
+    private fun renderParameters(row: LinearLayout) {
+        row.removeAllViews()
+        val aspect = OutputSize.outputRatio(draft.ratio, draft.direction)
+        val ratioOptions = ratioFamilies.associateWith { family ->
+            val ratio = if (family == "original") family else OutputSize.outputRatio(family, draft.direction)
+            ratios.getValue(ratio)
+        }
+        row.addView(parameter("画幅", ratioOptions, draft.ratio) {
+            draft.ratio = it
+            if (it != "original" && it != "1:1" && draft.direction == "source") draft.direction = "landscape"
+            renderParameters(row)
+        }, weighted(7))
+
+        val sizes = listOf("1K", "2K").mapNotNull { resolution ->
+            OutputSize.label(aspect, resolution, draft.sceneSize)?.let { resolution to it }
+        }.toMap()
+        row.addView(parameter("分辨率", sizes, draft.resolution, empty = "选择照片") {
+            draft.resolution = it
+        }, LinearLayout.LayoutParams(0, -2, 1.25f).apply { marginEnd = dp(7) })
+
+        val directionOptions = when (draft.ratio) {
+            "1:1" -> emptyMap()
+            "original" -> directions
+            else -> directions.filterKeys { it != "source" }
+        }
+        row.addView(parameter("横竖屏", directionOptions, draft.direction, empty = "方形") {
+            draft.direction = it
+            renderParameters(row)
+        }, weighted(0))
+    }
+
+    private fun parameter(
+        label: String,
+        options: Map<String, String>,
+        current: String,
+        empty: String = "",
+        onPick: (String) -> Unit
+    ) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(text(label, 13, muted, true), spaced(5))
+        val select = if (options.isEmpty()) button(empty) {}.apply {
+            isEnabled = false
+        } else choice(options, current, label, onPick)
+        select.apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(4), 0, dp(4), 0)
+            setSingleLine(true)
+            setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        addView(select, LinearLayout.LayoutParams(-1, dp(46)))
     }
 
     private fun material(slot: Slot, label: String, id: String?): View {
@@ -556,7 +639,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun photoTile(slot: Slot, path: String?, large: Boolean): View {
+    private fun photoTile(slot: Slot, path: String?, large: Boolean, ready: (Bitmap) -> Unit = {}): View {
         val tile = FrameLayout(this).apply {
             background = outlined(uploadSurface, 7)
             clipToOutline = true
@@ -567,16 +650,25 @@ class MainActivity : AppCompatActivity() {
             Slot.FABRIC -> "布帘"
             Slot.SHEER -> "纱帘"
         }
+        val uploading = draft.uploading == slot
+        if (uploading) {
+            val spinner = loadingSpinner("正在上传" + label)
+            tile.addView(spinner, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
+            return tile
+        }
         if (path == null) {
-            val caption = if (draft.uploading == slot) "正在上传…" else "＋ 添加" + label
-            val add = button(caption) { pick(slot) }.apply { setTextColor(ink) }
+            val add = button("＋ 添加" + label) { pick(slot) }.apply {
+                background = RippleDrawable(blueRipple, null, ColorDrawable(Color.WHITE))
+                elevation = 0f
+                setTextColor(ink)
+            }
             tile.addView(add, FrameLayout.LayoutParams(-1, -1))
         } else {
             val image = image(label)
             tile.addView(image, FrameLayout.LayoutParams(-1, -1))
-            thumbnail(image, path)
+            thumbnail(image, path, ready)
             if (slot != Slot.SCENE || draft.parent == null) {
-                val change = button(if (draft.uploading == slot) "上传中…" else "更换") { pick(slot) }
+                val change = button("更换") { pick(slot) }
                 change.background = RippleDrawable(blueRipple, outlined(uploadSurface, 7), null)
                 change.contentDescription = "更换" + label
                 tile.addView(change, FrameLayout.LayoutParams(-2, dp(44), Gravity.END or Gravity.BOTTOM).apply {
@@ -624,7 +716,8 @@ class MainActivity : AppCompatActivity() {
         target.submitting = true
         renderForm()
         val body = JSONObject().put("parentId", target.parent).put("sceneId", target.scene)
-            .put("fabricId", target.fabric).put("sheerId", target.sheer).put("ratio", target.ratio)
+            .put("fabricId", target.fabric).put("sheerId", target.sheer)
+            .put("ratio", OutputSize.outputRatio(target.ratio, target.direction))
             .put("resolution", target.resolution)
             .put("model", target.model).put("prompt", target.prompt).put("region", target.region?.json())
         authenticated({ repo.submit(it, body) }, { job ->
@@ -662,7 +755,11 @@ class MainActivity : AppCompatActivity() {
         heading.addView(text(status(job), 23, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
         heading.addView(text(models[job.model] ?: job.model, 14, muted))
         content.addView(heading, spaced(8, 9))
-        val specs = listOfNotNull(ratios[job.ratio], resolutions[job.resolution]).joinToString("  ·  ")
+        if (job.pending) content.addView(loadingBar(status(job)), spaced(10))
+        val ratioLabel = ratios[job.ratio] ?: ratios.getValue("original")
+        val directionLabel = directions[OutputSize.direction(job.ratio)]?.takeUnless { it == "跟随照片" }
+        val sizeLabel = OutputSize.label(job.ratio, job.resolution, null)
+        val specs = listOfNotNull(ratioLabel, sizeLabel, directionLabel).joinToString("  ·  ")
         content.addView(text(date(job) + "  ·  " + specs, 14, muted), spaced(15))
         if (job.complete) {
             val tabs = LinearLayout(this)
@@ -699,16 +796,32 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(ink)
             contentDescription = "可放大和缩小的照片"
         }
-        root.addView(zoom, LinearLayout.LayoutParams(-1, 0, 1f))
+        val spinner = loadingSpinner("正在加载图片")
+        val viewer = FrameLayout(this).apply {
+            addView(zoom, FrameLayout.LayoutParams(-1, -1))
+            addView(spinner, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
+        }
+        root.addView(viewer, LinearLayout.LayoutParams(-1, 0, 1f))
         authenticated({ account ->
             if (small != large) {
                 runCatching { bitmap(account, small) }.onSuccess { thumb ->
-                    main.post { if (zoom.isAttachedToWindow) zoom.show(thumb) }
+                    main.post {
+                        if (zoom.isAttachedToWindow) {
+                            zoom.show(thumb)
+                            spinner.visibility = View.GONE
+                        }
+                    }
                 }
             }
             bitmap(account, large)
         }, { photo ->
-            if (zoom.isAttachedToWindow) zoom.show(photo)
+            if (zoom.isAttachedToWindow) {
+                zoom.show(photo)
+                spinner.visibility = View.GONE
+            }
+        }, {
+            spinner.visibility = View.GONE
+            notify(it)
         })
     }
 
@@ -754,16 +867,20 @@ class MainActivity : AppCompatActivity() {
         return bitmap
     }
 
-    private fun thumbnail(view: ImageView, path: String) {
+    private fun thumbnail(view: ImageView, path: String, ready: (Bitmap) -> Unit = {}) {
         view.tag = path
         view.setImageDrawable(null)
         val account = session ?: return
         bitmaps.get(account.id + path)?.let {
             view.setImageBitmap(it)
+            ready(it)
             return
         }
         authenticated({ bitmap(it, path) }, { photo ->
-            if (view.tag == path) view.setImageBitmap(photo)
+            if (view.tag == path) {
+                view.setImageBitmap(photo)
+                ready(photo)
+            }
         }, {})
     }
 
@@ -818,7 +935,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun header(title: String, back: (() -> Unit)? = null, action: String? = null, click: (View) -> Unit = {}) {
-        root.removeAllViews()
+        clearPage()
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), 0, dp(16), 0)
@@ -831,6 +948,25 @@ class MainActivity : AppCompatActivity() {
         if (action != null) bar.addView(button(action, action = click))
         root.addView(bar, LinearLayout.LayoutParams(-1, dp(59)))
         root.addView(separator())
+    }
+
+    private fun clearPage() {
+        if (renderedScreen != null && renderedScreen != screen && root.isLaidOut && ValueAnimator.areAnimatorsEnabled()) {
+            TransitionManager.beginDelayedTransition(root, Fade().apply { duration = 170 })
+        }
+        renderedScreen = screen
+        root.removeAllViews()
+    }
+
+    private fun loadingBar(label: String) = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+        isIndeterminate = true
+        indeterminateTintList = ColorStateList.valueOf(primary)
+        contentDescription = label
+    }
+
+    private fun loadingSpinner(label: String) = ProgressBar(this).apply {
+        indeterminateTintList = ColorStateList.valueOf(primary)
+        contentDescription = label
     }
 
     private fun bottomNavigation() {
@@ -847,8 +983,8 @@ class MainActivity : AppCompatActivity() {
     private fun navigationTab(label: String, selected: Boolean, onSelect: () -> Unit) =
         button(label) { if (!selected) onSelect() }.apply {
             isSelected = selected
-            val fill = if (selected) accentSurface else surface
-            background = RippleDrawable(blueRipple, ColorDrawable(fill), null)
+            val fill = if (selected) accentSurface else paper
+            background = RippleDrawable(blueRipple, outlined(fill, 10), null)
             setTextColor(if (selected) primary else muted)
             if (selected) setTypeface(typeface, Typeface.BOLD)
         }
@@ -866,7 +1002,7 @@ class MainActivity : AppCompatActivity() {
         return scroll to content
     }
 
-    private fun choice(choices: Map<String, String>, current: String, label: String, onPick: (String) -> Unit): View {
+    private fun choice(choices: Map<String, String>, current: String, label: String, onPick: (String) -> Unit): Button {
         return button(choices.getValue(current) + "  ▾") { anchor ->
             PopupMenu(this, anchor).apply {
                 for ((value, title) in choices) {
@@ -923,18 +1059,20 @@ class MainActivity : AppCompatActivity() {
         val disabled = intArrayOf(-android.R.attr.state_enabled)
         val normal = intArrayOf()
         val buttonBackground = StateListDrawable().apply {
-            addState(disabled, ColorDrawable(if (mainAction) line else Color.TRANSPARENT))
-            addState(normal, ColorDrawable(if (mainAction) primary else Color.TRANSPARENT))
+            addState(disabled, outlined(if (mainAction) line else paper, 10))
+            addState(normal, outlined(if (mainAction) primary else surface, 10, if (mainAction) primary else line))
         }
         val ripple = if (mainAction) ColorStateList.valueOf(0x26FFFFFF) else blueRipple
-        background = RippleDrawable(ripple, buttonBackground, ColorDrawable(Color.WHITE))
+        background = RippleDrawable(ripple, buttonBackground, null)
+        elevation = dp(if (mainAction) 2 else 1).toFloat()
+        setTypeface(typeface, Typeface.BOLD)
         setTextColor(ColorStateList(arrayOf(disabled, normal), intArrayOf(muted, if (mainAction) surface else primary)))
         setOnClickListener(action)
     }
 
     private fun flatRow(label: String, action: (View) -> Unit) = button(label, action = action).apply {
         gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        setPadding(0, 0, 0, 0)
+        setPadding(dp(16), 0, dp(16), 0)
         minHeight = dp(52)
     }
 
@@ -943,10 +1081,10 @@ class MainActivity : AppCompatActivity() {
         layoutParams = LinearLayout.LayoutParams(-1, dp(1))
     }
 
-    private fun outlined(fill: Int, radius: Int = 0) = GradientDrawable().apply {
+    private fun outlined(fill: Int, radius: Int = 0, stroke: Int = line) = GradientDrawable().apply {
         setColor(fill)
         cornerRadius = dp(radius).toFloat()
-        setStroke(dp(1), line)
+        setStroke(dp(1), stroke)
     }
 
     private fun spaced(bottom: Int, top: Int = 0) = LinearLayout.LayoutParams(-1, -2).apply {
@@ -974,7 +1112,9 @@ class MainActivity : AppCompatActivity() {
         var sheer: String? = null,
         var model: String = "auto",
         var ratio: String = "original",
-        var resolution: String = "standard",
+        var direction: String = "source",
+        var resolution: String = "1K",
+        var sceneSize: Pair<Int, Int>? = null,
         var prompt: String = "",
         var advanced: Boolean = false,
         var region: Region? = null,

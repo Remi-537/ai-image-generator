@@ -48,8 +48,8 @@ public class ImageJobServiceImpl implements ImageJobService {
     private static final long POLL_INTERVAL = 5_000;
     private static final long RETRY_INTERVAL = 30_000;
     private static final long MAX_AGE = Duration.ofHours(23).toMillis();
-    private static final Set<String> RATIOS = Set.of("original", "1:1", "4:3", "3:4", "16:9", "9:16");
-    private static final Set<String> RESOLUTIONS = Set.of("standard", "high");
+    private static final Set<String> RATIOS = Set.of("original", "original-h", "original-v", "1:1", "4:3", "3:4", "16:9", "9:16");
+    private static final Set<String> RESOLUTIONS = Set.of("1K", "2K", "standard", "high");
 
     private final ImageJobMapper mapper;
     private final ImageFiles files;
@@ -152,7 +152,7 @@ public class ImageJobServiceImpl implements ImageJobService {
         }
         String resolution = request.resolution();
         if (resolution == null) {
-            resolution = parent == null ? "standard" : parent.resolution();
+            resolution = parent == null ? "1K" : parent.resolution();
         }
         if (!RESOLUTIONS.contains(resolution)) {
             throw bad("所选分辨率不受支持");
@@ -300,8 +300,13 @@ public class ImageJobServiceImpl implements ImageJobService {
     }
 
     private String dimensions(String ratio, String resolution, Size base) {
-        int pixels = resolution.equals("high") ? 3_240_000 : 1_440_000;
-        if (!ratio.equals("original")) {
+        int pixels = switch (resolution) {
+            case "1K" -> 1024 * 1024;
+            case "2K" -> 2048 * 2048;
+            case "high" -> 3_240_000;
+            default -> 1_440_000;
+        };
+        if (!ratio.startsWith("original")) {
             String[] parts = ratio.split(":");
             int widthUnits = Integer.parseInt(parts[0]);
             int heightUnits = Integer.parseInt(parts[1]);
@@ -309,9 +314,14 @@ public class ImageJobServiceImpl implements ImageJobService {
             return (widthUnits * factor) + "*" + (heightUnits * factor);
         }
         double aspect = (double) base.width() / base.height();
+        if (ratio.equals("original-h")) {
+            aspect = aspect == 1 ? 4.0 / 3 : Math.max(aspect, 1 / aspect);
+        } else if (ratio.equals("original-v")) {
+            aspect = aspect == 1 ? 3.0 / 4 : Math.min(aspect, 1 / aspect);
+        }
         aspect = Math.max(0.125, Math.min(8, aspect));
-        int width = (int) Math.round(Math.sqrt(pixels * aspect));
-        int height = (int) Math.round(Math.sqrt(pixels / aspect));
+        int width = (int) Math.floor(Math.sqrt(pixels * aspect));
+        int height = (int) Math.floor(Math.sqrt(pixels / aspect));
         if (width > height * 8) {
             width = height * 8;
         }

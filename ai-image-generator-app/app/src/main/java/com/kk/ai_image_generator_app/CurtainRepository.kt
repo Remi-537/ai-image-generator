@@ -48,6 +48,7 @@ internal data class Job(val json: JSONObject) {
     val sheerId: String? get() = optional("sheerId")
     val model: String get() = json.getString("model")
     val ratio: String get() = json.getString("ratio")
+    val resolution: String get() = json.optString("resolution", "standard")
     val prompt: String get() = json.optString("prompt")
     val status: String get() = json.getString("status")
     val error: String? get() = optional("error")

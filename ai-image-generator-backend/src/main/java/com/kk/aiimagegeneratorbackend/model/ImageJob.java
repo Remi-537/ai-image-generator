@@ -1,11 +1,11 @@
 package com.kk.aiimagegeneratorbackend.model;
 
 public record ImageJob(String id, String employeeId, String parentId, String sceneId, String fabricId,
-                       String sheerId, String model, String ratio, String prompt, String region,
+                       String sheerId, String model, String ratio, String resolution, String prompt, String region,
                        String status, String remoteId, String resultUrl, String error, long createdAt, long nextAt) {
 
     public record Request(String parentId, String sceneId, String fabricId, String sheerId, String model,
-                          String ratio, String prompt, Region region) {
+                          String ratio, String resolution, String prompt, Region region) {
     }
 
     public record Region(double left, double top, double right, double bottom) {
@@ -17,7 +17,7 @@ public record ImageJob(String id, String employeeId, String parentId, String sce
     }
 
     public record View(String id, String parentId, String sceneId, String fabricId, String sheerId,
-                       String model, String ratio, String prompt, Region region,
+                       String model, String ratio, String resolution, String prompt, Region region,
                        String status, String error, long createdAt) {
     }
 }

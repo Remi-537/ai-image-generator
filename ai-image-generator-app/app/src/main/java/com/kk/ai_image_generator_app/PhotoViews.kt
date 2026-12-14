@@ -116,7 +116,7 @@ internal class WindowSelectionView(context: Context, private val photo: Bitmap) 
         val top = bounds.top + bounds.height() * value.top.toFloat()
         val right = bounds.left + bounds.width() * value.right.toFloat()
         val bottom = bounds.top + bounds.height() * value.bottom.toFloat()
-        paint.color = 0x443B6F50
+        paint.color = 0x445188D4
         canvas.drawRect(left, top, right, bottom, paint)
         paint.color = Color.WHITE
         paint.style = Paint.Style.STROKE

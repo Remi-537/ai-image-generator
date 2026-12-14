@@ -14,15 +14,21 @@ public interface ImageJobMapper {
 
     String FIELDS = """
             id, employee_id AS employeeId, parent_id AS parentId, scene_id AS sceneId, fabric_id AS fabricId,
-            sheer_id AS sheerId, model, ratio, prompt, region, status, remote_id AS remoteId,
+            sheer_id AS sheerId, model, ratio, resolution, prompt, region, status, remote_id AS remoteId,
             result_url AS resultUrl, error, created_at AS createdAt, next_at AS nextAt
             """;
 
+    @Select("SELECT resolution FROM image_jobs WHERE 1 = 0")
+    String checkResolutionColumn();
+
+    @Update("ALTER TABLE image_jobs ADD COLUMN resolution VARCHAR(8) NOT NULL DEFAULT 'standard'")
+    void addResolutionColumn();
+
     @Insert("""
             INSERT INTO image_jobs (id, employee_id, parent_id, scene_id, fabric_id, sheer_id,
-                                    model, ratio, prompt, region, status, created_at, next_at)
+                                    model, ratio, resolution, prompt, region, status, created_at, next_at)
             VALUES (#{id}, #{employeeId}, #{parentId}, #{sceneId}, #{fabricId}, #{sheerId},
-                    #{model}, #{ratio}, #{prompt}, #{region}, #{status}, #{createdAt}, #{nextAt})
+                    #{model}, #{ratio}, #{resolution}, #{prompt}, #{region}, #{status}, #{createdAt}, #{nextAt})
             """)
     void insert(ImageJob job);
 

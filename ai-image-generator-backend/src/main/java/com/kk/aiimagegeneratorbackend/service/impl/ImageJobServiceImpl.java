@@ -11,12 +11,16 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -37,6 +41,7 @@ import com.kk.aiimagegeneratorbackend.service.ImageJobService;
 @Slf4j
 @Service
 @ConditionalOnWebApplication
+@DependsOnDatabaseInitialization
 public class ImageJobServiceImpl implements ImageJobService {
 
     private static final int WORKERS = 3;
@@ -44,6 +49,7 @@ public class ImageJobServiceImpl implements ImageJobService {
     private static final long RETRY_INTERVAL = 30_000;
     private static final long MAX_AGE = Duration.ofHours(23).toMillis();
     private static final Set<String> RATIOS = Set.of("original", "1:1", "4:3", "3:4", "16:9", "9:16");
+    private static final Set<String> RESOLUTIONS = Set.of("standard", "high");
 
     private final ImageJobMapper mapper;
     private final ImageFiles files;
@@ -58,6 +64,18 @@ public class ImageJobServiceImpl implements ImageJobService {
         this.files = files;
         this.provider = provider;
         this.json = json;
+    }
+
+    @PostConstruct
+    void migrateResolution() {
+        try {
+            mapper.checkResolutionColumn();
+        } catch (BadSqlGrammarException exception) {
+            if (!"42S22".equals(exception.getSQLException().getSQLState())) {
+                throw exception;
+            }
+            mapper.addResolutionColumn();
+        }
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -110,9 +128,9 @@ public class ImageJobServiceImpl implements ImageJobService {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "服务端尚未配置图片生成服务");
         }
         String parentId = request.parentId();
+        ImageJob parent = parentId == null ? null : find(employeeId, parentId);
         String sceneId = request.sceneId();
-        if (parentId != null) {
-            ImageJob parent = find(employeeId, parentId);
+        if (parent != null) {
             if (!parent.status().equals("COMPLETED")) {
                 throw bad("原方案尚未生成完成");
             }
@@ -132,6 +150,13 @@ public class ImageJobServiceImpl implements ImageJobService {
         if (!RATIOS.contains(ratio)) {
             throw bad("所选画幅不受支持");
         }
+        String resolution = request.resolution();
+        if (resolution == null) {
+            resolution = parent == null ? "standard" : parent.resolution();
+        }
+        if (!RESOLUTIONS.contains(resolution)) {
+            throw bad("所选分辨率不受支持");
+        }
         String prompt = request.prompt() == null ? "" : request.prompt().strip();
         if (prompt.length() > 600) {
             throw bad("效果要求不能超过 600 个字符");
@@ -148,7 +173,8 @@ public class ImageJobServiceImpl implements ImageJobService {
         };
         long now = now();
         ImageJob job = new ImageJob(UUID.randomUUID().toString(), employeeId, parentId, sceneId, request.fabricId(),
-                request.sheerId(), model, ratio, prompt, region == null ? null : json.writeValueAsString(region),
+                request.sheerId(), model, ratio, resolution, prompt,
+                region == null ? null : json.writeValueAsString(region),
                 "QUEUED", null, null, null, now, now);
         mapper.insert(job);
         return view(job);
@@ -210,7 +236,7 @@ public class ImageJobServiceImpl implements ImageJobService {
                 : files.result(job.employeeId(), job.parentId(), "preview"));
         Region region = region(job);
         String prompt = prompt(job, images, region);
-        String size = dimensions(job.ratio(), files.size(images.get(0)));
+        String size = dimensions(job.ratio(), job.resolution(), files.size(images.get(0)));
         if (job.model().equals("wan")) {
             mapper.running(job.id(), provider.submitWan(images, region, prompt, size), now() + POLL_INTERVAL);
         } else {
@@ -273,18 +299,19 @@ public class ImageJobServiceImpl implements ImageJobService {
         return text.toString();
     }
 
-    private String dimensions(String ratio, Size base) {
+    private String dimensions(String ratio, String resolution, Size base) {
+        int pixels = resolution.equals("high") ? 3_240_000 : 1_440_000;
         if (!ratio.equals("original")) {
             String[] parts = ratio.split(":");
             int widthUnits = Integer.parseInt(parts[0]);
             int heightUnits = Integer.parseInt(parts[1]);
-            int factor = (int) Math.sqrt(1_440_000.0 / (widthUnits * heightUnits));
+            int factor = (int) Math.sqrt((double) pixels / (widthUnits * heightUnits));
             return (widthUnits * factor) + "*" + (heightUnits * factor);
         }
         double aspect = (double) base.width() / base.height();
         aspect = Math.max(0.125, Math.min(8, aspect));
-        int width = (int) Math.round(Math.sqrt(1_440_000 * aspect));
-        int height = (int) Math.round(Math.sqrt(1_440_000 / aspect));
+        int width = (int) Math.round(Math.sqrt(pixels * aspect));
+        int height = (int) Math.round(Math.sqrt(pixels / aspect));
         if (width > height * 8) {
             width = height * 8;
         }
@@ -304,7 +331,7 @@ public class ImageJobServiceImpl implements ImageJobService {
 
     private View view(ImageJob job) {
         return new View(job.id(), job.parentId(), job.sceneId(), job.fabricId(), job.sheerId(), job.model(), job.ratio(),
-                job.prompt(), region(job), job.status(), job.error(), job.createdAt());
+                job.resolution(), job.prompt(), region(job), job.status(), job.error(), job.createdAt());
     }
 
     private Region region(ImageJob job) {

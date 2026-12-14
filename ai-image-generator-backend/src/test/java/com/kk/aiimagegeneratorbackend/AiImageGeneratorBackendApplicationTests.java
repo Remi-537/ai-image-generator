@@ -10,6 +10,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
@@ -65,7 +67,12 @@ class AiImageGeneratorBackendApplicationTests {
     private final HttpClient client = HttpClient.newHttpClient();
 
     @DynamicPropertySource
-    static void dynamicProperties(DynamicPropertyRegistry registry) {
+    static void dynamicProperties(DynamicPropertyRegistry registry) throws IOException {
+        // H2 测试库已经由连接地址创建，直接执行建表语句。
+        String tables = new ClassPathResource("schema.sql").getContentAsString(StandardCharsets.UTF_8)
+                .replaceAll("(?im)^\\h*(?:CREATE DATABASE|USE)\\h+[^;]+;\\h*(?:\\R|$)", "");
+        Path testSchema = Files.writeString(storage.resolve("schema-h2.sql"), tables);
+        registry.add("spring.sql.init.schema-locations", () -> testSchema.toUri().toString());
         registry.add("curtain.storage", () -> storage.toString());
         registry.add("curtain.provider-url", AiImageGeneratorBackendApplicationTests::providerUrl);
     }
@@ -89,6 +96,7 @@ class AiImageGeneratorBackendApplicationTests {
         String fabric = upload(employee);
         String sheer = upload(employee);
         send("GET", "/assets/" + scene, admin, null, 404);
+        send("POST", "/jobs", employee, Map.of("sceneId", scene, "resolution", "unknown"), 400);
         JsonNode job = json(send("POST", "/jobs", employee, Map.of(
                 "sceneId", scene, "fabricId", fabric, "sheerId", sheer, "model", "wan",
                 "ratio", "4:3", "prompt", "两层窗帘",
@@ -101,6 +109,7 @@ class AiImageGeneratorBackendApplicationTests {
         JsonNode completed = awaitJob(otherDevice, id);
         assertEquals(id, json(send("GET", "/jobs", otherDevice, null, 200)).get(0).path("id").asText());
         assertEquals("wan", completed.path("model").asText());
+        assertEquals("standard", completed.path("resolution").asText());
         assertNotNull(WAN.get());
         assertEquals("wan2.7-image-pro", WAN.get().path("model").asText());
         assertEquals("1384*1038", WAN.get().path("parameters").path("size").asText());
@@ -112,18 +121,24 @@ class AiImageGeneratorBackendApplicationTests {
         send("GET", "/jobs/" + id + "/images/thumbnail", admin, null, 404);
 
         JsonNode edit = json(send("POST", "/jobs", otherDevice, Map.of(
-                "parentId", id, "fabricId", fabric, "sheerId", sheer, "model", "qwen", "prompt", "调整褶皱"), 202));
+                "parentId", id, "fabricId", fabric, "sheerId", sheer, "model", "qwen", "prompt", "调整褶皱",
+                "ratio", "9:16", "resolution", "high"), 202));
         JsonNode version = awaitJob(otherDevice, edit.path("id").asText());
         assertEquals(id, version.path("parentId").asText());
         assertEquals(scene, version.path("sceneId").asText());
+        assertEquals("high", version.path("resolution").asText());
         assertEquals("qwen-image-2.1-pro", QWEN.get().path("model").asText());
+        assertEquals("1350*2400", QWEN.get().path("parameters").path("size").asText());
         assertEquals(5, QWEN.get().path("input").path("messages").get(0).path("content").size());
+        JsonNode inherited = json(send("POST", "/jobs", otherDevice, Map.of(
+                "parentId", version.path("id").asText(), "model", "qwen", "prompt", "保持布纹"), 202));
+        assertEquals("high", awaitJob(otherDevice, inherited.path("id").asText()).path("resolution").asText());
 
         String personId = person.path("id").asText();
         send("POST", "/employees/" + personId + "/password", admin, Map.of("password", "employee-reset"), 204);
         send("GET", "/jobs", otherDevice, null, 401);
         String resetSession = login("employee", "employee-reset");
-        assertEquals(2, json(send("GET", "/jobs", resetSession, null, 200)).size());
+        assertEquals(3, json(send("GET", "/jobs", resetSession, null, 200)).size());
         send("POST", "/employees/" + personId + "/status", admin, Map.of("active", false), 204);
         send("GET", "/jobs", resetSession, null, 401);
         send("POST", "/session", null, Map.of("username", "employee", "password", "employee-reset"), 401);

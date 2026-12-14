@@ -1,13 +1,15 @@
 <resources>
     <style name="Theme.CurtainBase" parent="Theme.MaterialComponents.Light.NoActionBar">
-        <item name="colorPrimary">#315442</item>
-        <item name="colorPrimaryVariant">#254333</item>
-        <item name="colorOnPrimary">#FFFCF6</item>
-        <item name="colorSecondary">#A7845E</item>
-        <item name="colorOnSecondary">#252C27</item>
+        <item name="colorPrimary">@color/curtain_primary</item>
+        <item name="colorPrimaryVariant">@color/curtain_primary_dark</item>
+        <item name="colorOnPrimary">@color/curtain_surface</item>
+        <item name="colorSecondary">@color/curtain_primary</item>
+        <item name="colorOnSecondary">@color/curtain_surface</item>
+        <item name="colorSurface">@color/curtain_surface</item>
+        <item name="colorOnSurface">@color/curtain_ink</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
-        <item name="android:windowBackground">#F4F2EC</item>
+        <item name="android:windowBackground">@color/curtain_canvas</item>
     </style>
 
     <style name="Theme.Aiimagegeneratorapp" parent="Theme.CurtainBase" />

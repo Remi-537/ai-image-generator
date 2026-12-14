@@ -115,13 +115,21 @@ class AiImageGeneratorBackendApplicationTests {
         assertEquals("1180*885", WAN.get().path("parameters").path("size").asText());
         assertEquals(3, WAN.get().path("parameters").path("bbox_list").size());
         assertEquals(40, WAN.get().path("parameters").path("bbox_list").get(0).get(0).get(0).asInt());
+        String wanPrompt = promptOf(WAN.get());
+        assertTrue(wanPrompt.contains("半开时按实际遮挡形成明暗过渡"));
+        assertTrue(wanPrompt.contains("只有客户明确要求拖地时才按要求表现拖地"));
+        assertTrue(wanPrompt.contains("不要做抽褶、波浪褶、折痕或皱纹"));
+        assertTrue(wanPrompt.contains("不透出窗框、窗外景物或后层轮廓"));
+        assertTrue(wanPrompt.contains("图2是朝室内的外层布帘参考"));
+        assertTrue(wanPrompt.contains("图3是靠窗的透光纱帘参考"));
+        assertTrue(wanPrompt.contains("目标窗户位于图1左 10%、上 20% 至右 80%、下 90%"));
         assertEquals(320, ImageIO.read(new ByteArrayInputStream(
                 send("GET", "/jobs/" + id + "/images/thumbnail", otherDevice, null, 200).body())).getWidth());
         assertArrayEquals(PHOTO, send("GET", "/jobs/" + id + "/images/original", otherDevice, null, 200).body());
         send("GET", "/jobs/" + id + "/images/thumbnail", admin, null, 404);
 
         JsonNode edit = json(send("POST", "/jobs", otherDevice, Map.of(
-                "parentId", id, "fabricId", fabric, "sheerId", sheer, "model", "qwen", "prompt", "调整褶皱",
+                "parentId", id, "fabricId", fabric, "sheerId", sheer, "model", "qwen", "prompt", "布帘半开，底部拖地",
                 "ratio", "9:16", "resolution", "2K"), 202));
         JsonNode version = awaitJob(otherDevice, edit.path("id").asText());
         assertEquals(id, version.path("parentId").asText());
@@ -130,17 +138,28 @@ class AiImageGeneratorBackendApplicationTests {
         assertEquals("qwen-image-2.1-pro", QWEN.get().path("model").asText());
         assertEquals("1530*2720", QWEN.get().path("parameters").path("size").asText());
         assertEquals(5, QWEN.get().path("input").path("messages").get(0).path("content").size());
+        String editPrompt = promptOf(QWEN.get());
+        assertTrue(editPrompt.contains("图1是上一版效果图"));
+        assertTrue(editPrompt.contains("图4是原始现场照片"));
+        assertTrue(editPrompt.endsWith("布帘半开，底部拖地"));
         JsonNode inherited = json(send("POST", "/jobs", otherDevice, Map.of(
                 "parentId", version.path("id").asText(), "model", "qwen", "prompt", "保持布纹",
                 "ratio", "original-v"), 202));
         assertEquals("2K", awaitJob(otherDevice, inherited.path("id").asText()).path("resolution").asText());
         assertEquals("1773*2364", QWEN.get().path("parameters").path("size").asText());
 
+        JsonNode withoutMaterials = json(send("POST", "/jobs", otherDevice, Map.of(
+                "sceneId", scene, "model", "qwen"), 202));
+        awaitJob(otherDevice, withoutMaterials.path("id").asText());
+        String defaultPrompt = promptOf(QWEN.get());
+        assertTrue(defaultPrompt.contains("没有指定的颜色、图案和材质根据现场搭配"));
+        assertFalse(defaultPrompt.contains("浅米色"));
+
         String personId = person.path("id").asText();
         send("POST", "/employees/" + personId + "/password", admin, Map.of("password", "employee-reset"), 204);
         send("GET", "/jobs", otherDevice, null, 401);
         String resetSession = login("employee", "employee-reset");
-        assertEquals(3, json(send("GET", "/jobs", resetSession, null, 200)).size());
+        assertEquals(4, json(send("GET", "/jobs", resetSession, null, 200)).size());
         send("POST", "/employees/" + personId + "/status", admin, Map.of("active", false), 204);
         send("GET", "/jobs", resetSession, null, 401);
         send("POST", "/session", null, Map.of("username", "employee", "password", "employee-reset"), 401);
@@ -205,6 +224,11 @@ class AiImageGeneratorBackendApplicationTests {
 
     private JsonNode json(HttpResponse<byte[]> response) {
         return JSON.readTree(response.body());
+    }
+
+    private String promptOf(JsonNode request) {
+        JsonNode content = request.path("input").path("messages").get(0).path("content");
+        return content.get(content.size() - 1).path("text").asText();
     }
 
     private static String providerUrl() {

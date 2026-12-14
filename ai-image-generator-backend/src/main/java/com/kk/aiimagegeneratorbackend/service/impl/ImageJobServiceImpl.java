@@ -262,39 +262,45 @@ public class ImageJobServiceImpl implements ImageJobService {
     }
 
     private String prompt(ImageJob job, List<ImageFile> images, Region region) {
-        StringBuilder text = new StringBuilder("""
-                以图1为客户家的现场底图，只修改指定窗户的窗帘。
-                保留窗框、墙面、家具、原有光照、拍摄视角和空间透视。
-                保留参考布料的颜色、纹理和图案比例，按窗户尺寸表现自然垂坠、褶皱和阴影。
+        StringBuilder text = new StringBuilder(job.parentId() == null
+                ? "图1是现场照片。在目标窗户安装本次窗帘，若该窗原有窗帘，仅更换该窗的旧帘。\n"
+                : "图1是上一版效果图。仅执行本次要求的修改，并按下方成品规则检查窗帘。\n");
+        text.append("""
+                【现场】保留拍摄视角、透视、窗框结构、墙地面、家具和其他窗户。只调整目标窗帘、其必要的遮挡，以及直接受它影响的窗光和阴影。输出一张写实的室内效果图。
+                【采光】按客户指定的开合程度表现；未指定时沿用图1可辨认的开合状态，新装无参照时采用自然半开。保留现场的光线方向、时段和室内灯光。敞开的部分保留窗光；半开时按实际遮挡形成明暗过渡；合拢的厚布帘压低该窗的直射光，透光纱帘只柔化入射光。布帘与纱帘叠用时，只在布帘未覆盖处体现纱帘透光。窗附近墙面、地面和家具的受光与阴影随之变化，避免整屋统一提亮或压暗。
+                【长度】窗帘底边平直。长帘默认略离地，底边与地面留出窄而可辨的空隙，布料不接触、不堆积在地面。窗台帘等短帘按窗型及客户指定长度处理。只有客户明确要求拖地时才按要求表现拖地。
+                【成品】布帘和纱帘保持平整、顺直，呈现细致的织物纹理。不要做抽褶、波浪褶、折痕或皱纹。外层布帘要有扎实的厚度和自然的重量感，不透出窗框、窗外景物或后层轮廓。透光只由纱帘按其参考材质表现。
+                【色彩与材质】有参考素材的帘层，以该素材的颜色、织纹、图案、比例和方向为准，随场景光线自然呈色。保持图案连贯，避免拉伸、改色或把材质图当成贴在窗玻璃上的图。无素材时，按客户要求与现场选配；没有指定的颜色、图案和材质根据现场搭配。
                 """);
         if (job.fabricId() != null) {
             images.add(files.upload(job.employeeId(), job.fabricId()));
-            text.append("图").append(images.size()).append("是外层布帘参考。\n");
+            text.append("图").append(images.size()).append("是朝室内的外层布帘参考。\n");
         }
         if (job.sheerId() != null) {
             images.add(files.upload(job.employeeId(), job.sheerId()));
             text.append("图").append(images.size()).append("是靠窗的透光纱帘参考。\n");
         }
         if (job.parentId() == null) {
-            text.append("已有旧帘时更换为本次方案。");
-            if (images.size() == 1 && job.prompt().isBlank()) {
-                text.append("搭配浅米色自然垂坠的布帘。");
+            if (images.size() == 1) {
+                text.append("未提供帘样且未指定层数时，默认做单层布帘。\n");
             } else if (images.size() == 2) {
-                text.append("只使用有参考的那一层窗帘。");
+                text.append("只使用有参考的那一层窗帘。\n");
+            } else {
+                text.append("布帘在外，纱帘靠窗，按开合状态体现两层的遮挡关系。\n");
             }
         } else {
-            text.append("以当前效果为基础，沿用用户没有要求修改的内容。");
+            text.append("帘层、开合、长度和布料沿用图1中未指定修改的部分，同时遵守成品规则。\n");
             if (job.model().equals("qwen")) {
                 images.add(files.upload(job.employeeId(), job.sceneId()));
-                text.append("图").append(images.size()).append("是现场照片，仅用来核对窗框、房间布局和光线。");
+                text.append("图").append(images.size()).append("是原始现场照片，用于核对窗框、房间布局和原有光源。\n");
             }
         }
         if (region != null) {
-            text.append(String.format(Locale.ROOT, "仅编辑图1内左 %.0f%%、上 %.0f%% 至右 %.0f%%、下 %.0f%% 的窗户。",
+            text.append(String.format(Locale.ROOT, "目标窗户位于图1左 %.0f%%、上 %.0f%% 至右 %.0f%%、下 %.0f%% 的区域内。%n",
                     region.left() * 100, region.top() * 100, region.right() * 100, region.bottom() * 100));
         }
         if (!job.prompt().isBlank()) {
-            text.append("\n客户要求：").append(job.prompt());
+            text.append("【客户要求】在上述成品规则内执行以下要求。\n").append(job.prompt());
         }
         return text.toString();
     }

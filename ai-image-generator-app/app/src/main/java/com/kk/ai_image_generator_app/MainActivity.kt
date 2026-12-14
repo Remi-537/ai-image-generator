@@ -984,21 +984,29 @@ class MainActivity : AppCompatActivity() {
     private fun bottomNavigation() {
         val bar = LinearLayout(this).apply {
             setBackgroundColor(surface)
-            setPadding(dp(16), dp(6), dp(16), dp(6))
-            addView(navigationTab("工具", screen == Screen.HOME, ::showHome), weighted(8))
-            addView(navigationTab("我的", screen == Screen.ACCOUNT, ::showAccount), weighted(0))
+            addView(navigationTab("工具", R.drawable.ic_nav_tools, screen == Screen.HOME, ::showHome), weighted(0))
+            addView(navigationTab("我的", R.drawable.ic_nav_account, screen == Screen.ACCOUNT, ::showAccount), weighted(0))
         }
         root.addView(separator())
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun navigationTab(label: String, selected: Boolean, onSelect: () -> Unit) =
+    private fun navigationTab(label: String, icon: Int, selected: Boolean, onSelect: () -> Unit) =
         button(label) { if (!selected) onSelect() }.apply {
+            val color = if (selected) primary else muted
+            val drawable = getDrawable(icon)?.mutate()?.apply { setTint(color) }
             isSelected = selected
-            val fill = if (selected) accentSurface else paper
-            background = RippleDrawable(blueRipple, outlined(fill, 10), null)
-            setTextColor(if (selected) primary else muted)
-            if (selected) setTypeface(typeface, Typeface.BOLD)
+            background = RippleDrawable(blueRipple, null, ColorDrawable(Color.WHITE))
+            stateListAnimator = null
+            elevation = 0f
+            gravity = Gravity.CENTER
+            minHeight = dp(55)
+            setPadding(0, dp(6), 0, dp(6))
+            textSize = 11f
+            setTypeface(typeface, Typeface.NORMAL)
+            setTextColor(color)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(null, drawable, null, null)
+            compoundDrawablePadding = dp(3)
         }
 
     private fun column(): Pair<ScrollView, LinearLayout> {

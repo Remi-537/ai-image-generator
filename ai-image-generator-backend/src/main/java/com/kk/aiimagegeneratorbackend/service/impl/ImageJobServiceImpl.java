@@ -165,7 +165,7 @@ public class ImageJobServiceImpl implements ImageJobService {
         if (region != null && !region.valid()) {
             throw bad("请重新框选目标窗户");
         }
-        String preference = request.model() == null ? "auto" : request.model();
+        String preference = request.model() == null ? "qwen" : request.model();
         String model = switch (preference) {
             case "wan", "qwen" -> preference;
             case "auto" -> region == null && parentId != null ? "qwen" : "wan";

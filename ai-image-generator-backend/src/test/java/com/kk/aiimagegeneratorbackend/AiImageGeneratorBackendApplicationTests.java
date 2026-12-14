@@ -149,11 +149,14 @@ class AiImageGeneratorBackendApplicationTests {
         assertEquals("1773*2364", QWEN.get().path("parameters").path("size").asText());
 
         JsonNode withoutMaterials = json(send("POST", "/jobs", otherDevice, Map.of(
-                "sceneId", scene, "model", "qwen"), 202));
-        awaitJob(otherDevice, withoutMaterials.path("id").asText());
+                "sceneId", scene, "region", Map.of("left", 0.1, "top", 0.2, "right", 0.8, "bottom", 0.9)), 202));
+        JsonNode defaultJob = awaitJob(otherDevice, withoutMaterials.path("id").asText());
+        assertEquals("qwen", defaultJob.path("model").asText());
+        assertEquals("qwen-image-2.1-pro", QWEN.get().path("model").asText());
         String defaultPrompt = promptOf(QWEN.get());
         assertTrue(defaultPrompt.contains("没有指定的颜色、图案和材质根据现场搭配"));
         assertFalse(defaultPrompt.contains("浅米色"));
+        assertTrue(defaultPrompt.contains("目标窗户位于图1左 10%、上 20% 至右 80%、下 90%"));
 
         String personId = person.path("id").asText();
         send("POST", "/employees/" + personId + "/password", admin, Map.of("password", "employee-reset"), 204);

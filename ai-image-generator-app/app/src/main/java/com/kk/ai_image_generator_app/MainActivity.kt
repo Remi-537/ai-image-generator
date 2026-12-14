@@ -58,6 +58,8 @@ import java.util.concurrent.Executors
 
 import org.json.JSONObject
 
+private const val DEFAULT_MODEL = "qwen"
+
 class MainActivity : AppCompatActivity() {
     private val ink by lazy { getColor(R.color.curtain_ink) }
     private val muted by lazy { getColor(R.color.curtain_muted) }
@@ -73,7 +75,7 @@ class MainActivity : AppCompatActivity() {
     private val ratioFamilies = listOf("original", "1:1", "4:3", "16:9")
     private val resolutions = linkedMapOf("1K" to "1K", "2K" to "2K")
     private val directions = linkedMapOf("source" to "跟随照片", "landscape" to "横屏", "portrait" to "竖屏")
-    private val models = linkedMapOf("auto" to "自动", "wan" to "万相", "qwen" to "千问")
+    private val models = linkedMapOf("qwen" to "千问", "wan" to "万相", "auto" to "自动")
     private val repo by lazy { CurtainRepository(applicationContext) }
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newFixedThreadPool(4)
@@ -493,7 +495,7 @@ class MainActivity : AppCompatActivity() {
             fabric = source?.fabricId, sheer = source?.sheerId,
             ratio = OutputSize.ratioFamily(source?.ratio ?: "original"),
             direction = OutputSize.direction(source?.ratio ?: "original"),
-            resolution = OutputSize.resolutionTier(source?.resolution), model = retry?.model ?: "auto",
+            resolution = OutputSize.resolutionTier(source?.resolution), model = retry?.model ?: DEFAULT_MODEL,
             prompt = source?.prompt.orEmpty(), region = retry?.region)
         screen = Screen.FORM
         formScroll = null
@@ -1130,7 +1132,7 @@ class MainActivity : AppCompatActivity() {
         var scene: String? = null,
         var fabric: String? = null,
         var sheer: String? = null,
-        var model: String = "auto",
+        var model: String = DEFAULT_MODEL,
         var ratio: String = "original",
         var direction: String = "source",
         var resolution: String = "1K",

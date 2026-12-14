@@ -122,6 +122,9 @@ class AiImageGeneratorBackendApplicationTests {
         assertTrue(wanPrompt.contains("不透出窗框、窗外景物或后层轮廓"));
         assertTrue(wanPrompt.contains("图2是朝室内的外层布帘参考"));
         assertTrue(wanPrompt.contains("图3是靠窗的透光纱帘参考"));
+        assertTrue(wanPrompt.contains("必须同时生成布帘和纱帘"));
+        assertTrue(wanPrompt.contains("左右对称打开50%"));
+        assertTrue(wanPrompt.contains("左右布帘在窗宽范围内各遮挡25%"));
         assertTrue(wanPrompt.contains("目标窗户位于图1左 10%、上 20% 至右 80%、下 90%"));
         assertEquals(320, ImageIO.read(new ByteArrayInputStream(
                 send("GET", "/jobs/" + id + "/images/thumbnail", otherDevice, null, 200).body())).getWidth());
@@ -157,12 +160,29 @@ class AiImageGeneratorBackendApplicationTests {
         assertTrue(defaultPrompt.contains("没有指定的颜色、图案和材质根据现场搭配"));
         assertFalse(defaultPrompt.contains("浅米色"));
         assertTrue(defaultPrompt.contains("目标窗户位于图1左 10%、上 20% 至右 80%、下 90%"));
+        assertTrue(defaultPrompt.contains("只生成单层布帘，不生成纱帘"));
+
+        JsonNode onlyFabric = json(send("POST", "/jobs", otherDevice,
+                Map.of("sceneId", scene, "fabricId", fabric, "prompt", "左侧单片，全合拢"), 202));
+        awaitJob(otherDevice, onlyFabric.path("id").asText());
+        String fabricPrompt = promptOf(QWEN.get());
+        assertTrue(fabricPrompt.contains("只生成单层布帘，不生成纱帘"));
+        assertTrue(fabricPrompt.contains("布帘的片数、开合方式或比例按客户明确指定的内容调整"));
+        assertTrue(fabricPrompt.endsWith("左侧单片，全合拢"));
+
+        JsonNode onlySheer = json(send("POST", "/jobs", otherDevice,
+                Map.of("parentId", id, "sheerId", sheer), 202));
+        awaitJob(otherDevice, onlySheer.path("id").asText());
+        String sheerPrompt = promptOf(QWEN.get());
+        assertTrue(sheerPrompt.contains("图2是靠窗的透光纱帘参考"));
+        assertTrue(sheerPrompt.contains("只生成一层纱帘，不生成布帘"));
+        assertFalse(sheerPrompt.contains("是朝室内的外层布帘参考"));
 
         String personId = person.path("id").asText();
         send("POST", "/employees/" + personId + "/password", admin, Map.of("password", "employee-reset"), 204);
         send("GET", "/jobs", otherDevice, null, 401);
         String resetSession = login("employee", "employee-reset");
-        assertEquals(4, json(send("GET", "/jobs", resetSession, null, 200)).size());
+        assertEquals(6, json(send("GET", "/jobs", resetSession, null, 200)).size());
         send("POST", "/employees/" + personId + "/status", admin, Map.of("active", false), 204);
         send("GET", "/jobs", resetSession, null, 401);
         send("POST", "/session", null, Map.of("username", "employee", "password", "employee-reset"), 401);

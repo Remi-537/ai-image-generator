@@ -1,0 +1,6 @@
+spring:
+  application:
+    name: ai-image-generator-backend
+
+server:
+  port: 8080

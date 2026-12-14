@@ -1,0 +1,27 @@
+package com.kk.aiimagegeneratorbackend.service;
+
+import java.util.List;
+
+import com.kk.aiimagegeneratorbackend.model.Employee.Profile;
+
+public interface EmployeeService {
+
+    record Login(String token, Profile employee) {
+    }
+
+    Login login(String username, String password);
+
+    Profile authenticate(String authorization);
+
+    void logout(String authorization);
+
+    void changePassword(Profile employee, String current, String password);
+
+    List<Profile> list(Profile admin);
+
+    Profile create(Profile admin, String username, String displayName, String password);
+
+    void active(Profile admin, String id, boolean active);
+
+    void resetPassword(Profile admin, String id, String password);
+}

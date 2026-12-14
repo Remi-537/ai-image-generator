@@ -1,0 +1,23 @@
+spring:
+  application:
+    name: ai-image-generator-backend
+  profiles:
+    active: ${SPRING_ACTIVE:dev}
+  datasource:
+    url: ${CURTAIN_DB_URL:jdbc:mysql://127.0.0.1:3306/curtain_studio}
+    username: ${CURTAIN_DB_USER:curtain}
+    password: ${CURTAIN_DB_PASSWORD:}
+  sql:
+    init:
+      mode: always
+  servlet:
+    multipart:
+      max-file-size: 12MB
+      max-request-size: 13MB
+
+curtain:
+  storage: ${CURTAIN_STORAGE:./data}
+  provider-url: ${CURTAIN_PROVIDER_URL:https://maas.qianwenaiapi.com}
+  provider-key: ${DASHSCOPE_API_KEY:}
+  admin-user: ${CURTAIN_ADMIN_USER:}
+  admin-password: ${CURTAIN_ADMIN_PASSWORD:}

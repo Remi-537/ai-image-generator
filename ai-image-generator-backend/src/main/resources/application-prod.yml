@@ -1,0 +1,8 @@
+spring:
+  application:
+    name: ai-image-generator-backend
+  profiles:
+    active: ${SPRING_ACTIVE}
+
+server:
+  port: 18088

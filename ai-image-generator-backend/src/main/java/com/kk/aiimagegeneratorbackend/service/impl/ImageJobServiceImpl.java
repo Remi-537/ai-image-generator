@@ -1,0 +1,311 @@
+package com.kk.aiimagegeneratorbackend.service.impl;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import jakarta.annotation.PreDestroy;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
+import tools.jackson.databind.ObjectMapper;
+
+import com.kk.aiimagegeneratorbackend.image.ImageFiles;
+import com.kk.aiimagegeneratorbackend.image.ImageFiles.ImageFile;
+import com.kk.aiimagegeneratorbackend.image.ImageFiles.Size;
+import com.kk.aiimagegeneratorbackend.image.ImageProvider;
+import com.kk.aiimagegeneratorbackend.mapper.ImageJobMapper;
+import com.kk.aiimagegeneratorbackend.model.ImageJob;
+import com.kk.aiimagegeneratorbackend.model.ImageJob.Region;
+import com.kk.aiimagegeneratorbackend.model.ImageJob.Request;
+import com.kk.aiimagegeneratorbackend.model.ImageJob.View;
+import com.kk.aiimagegeneratorbackend.service.ImageJobService;
+
+@Service
+public class ImageJobServiceImpl implements ImageJobService {
+
+    private static final Logger LOG = LoggerFactory.getLogger(ImageJobServiceImpl.class);
+    private static final int WORKERS = 3;
+    private static final long POLL_INTERVAL = 5_000;
+    private static final long RETRY_INTERVAL = 30_000;
+    private static final long MAX_AGE = Duration.ofHours(23).toMillis();
+    private static final Set<String> RATIOS = Set.of("original", "1:1", "4:3", "3:4", "16:9", "9:16");
+
+    private final ImageJobMapper mapper;
+    private final ImageFiles files;
+    private final ImageProvider provider;
+    private final ObjectMapper json;
+    private final ExecutorService workers = Executors.newFixedThreadPool(WORKERS);
+    private final Set<String> working = ConcurrentHashMap.newKeySet();
+    private volatile boolean ready;
+
+    public ImageJobServiceImpl(ImageJobMapper mapper, ImageFiles files, ImageProvider provider, ObjectMapper json) {
+        this.mapper = mapper;
+        this.files = files;
+        this.provider = provider;
+        this.json = json;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void recover() {
+        // 仅恢复已保存服务商编号的任务，避免重启时重复付费提交。
+        mapper.interruptSubmissions("服务在提交时重启，无法确认本次生成，请重新提交");
+        ready = true;
+    }
+
+    @Scheduled(fixedDelay = 1500)
+    public void processQueue() {
+        if (!ready || working.size() >= WORKERS) {
+            return;
+        }
+        for (ImageJob job : mapper.due(now())) {
+            if (working.size() == WORKERS) {
+                break;
+            }
+            if (working.add(job.id())) {
+                workers.execute(() -> {
+                    try {
+                        process(job);
+                    } finally {
+                        working.remove(job.id());
+                    }
+                });
+            }
+        }
+    }
+
+    @PreDestroy
+    public void stop() {
+        ready = false;
+        workers.shutdownNow();
+    }
+
+    @Override
+    public String upload(String employeeId, byte[] photo) throws IOException {
+        return files.saveUpload(employeeId, photo);
+    }
+
+    @Override
+    public ImageFile asset(String employeeId, String id) {
+        return files.upload(employeeId, id);
+    }
+
+    @Override
+    public View create(String employeeId, Request request) {
+        if (!provider.configured()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "服务端尚未配置图片生成服务");
+        }
+        String parentId = request.parentId();
+        String sceneId = request.sceneId();
+        if (parentId != null) {
+            ImageJob parent = find(employeeId, parentId);
+            if (!parent.status().equals("COMPLETED")) {
+                throw bad("原方案尚未生成完成");
+            }
+            sceneId = parent.sceneId();
+        }
+        if (sceneId == null) {
+            throw bad("请先上传含窗户的现场照片");
+        }
+        files.upload(employeeId, sceneId);
+        if (request.fabricId() != null) {
+            files.upload(employeeId, request.fabricId());
+        }
+        if (request.sheerId() != null) {
+            files.upload(employeeId, request.sheerId());
+        }
+        String ratio = request.ratio() == null ? "original" : request.ratio();
+        if (!RATIOS.contains(ratio)) {
+            throw bad("所选画幅不受支持");
+        }
+        String prompt = request.prompt() == null ? "" : request.prompt().strip();
+        if (prompt.length() > 600) {
+            throw bad("效果要求不能超过 600 个字符");
+        }
+        Region region = request.region();
+        if (region != null && !region.valid()) {
+            throw bad("请重新框选目标窗户");
+        }
+        String preference = request.model() == null ? "auto" : request.model();
+        String model = switch (preference) {
+            case "wan", "qwen" -> preference;
+            case "auto" -> region == null && parentId != null ? "qwen" : "wan";
+            default -> throw bad("所选模型不受支持");
+        };
+        long now = now();
+        ImageJob job = new ImageJob(UUID.randomUUID().toString(), employeeId, parentId, sceneId, request.fabricId(),
+                request.sheerId(), model, ratio, prompt, region == null ? null : json.writeValueAsString(region),
+                "QUEUED", null, null, null, now, now);
+        mapper.insert(job);
+        return view(job);
+    }
+
+    @Override
+    public List<View> history(String employeeId, String before) {
+        ImageJob cursor = before == null ? null : find(employeeId, before);
+        return mapper.history(employeeId, cursor == null ? null : cursor.createdAt(), before)
+                .stream().map(this::view).toList();
+    }
+
+    @Override
+    public View detail(String employeeId, String id) {
+        return view(find(employeeId, id));
+    }
+
+    @Override
+    public ImageFile result(String employeeId, String id, String variant) {
+        if (!find(employeeId, id).status().equals("COMPLETED")) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "效果图尚未生成");
+        }
+        return files.result(employeeId, id, variant);
+    }
+
+    private void process(ImageJob job) {
+        try {
+            if (now() - job.createdAt() > MAX_AGE) {
+                mapper.fail(job.id(), "生成任务已超时，请重新提交");
+                return;
+            }
+            switch (job.status()) {
+                case "QUEUED" -> submit(job);
+                case "RUNNING" -> poll(job);
+                case "SAVING" -> save(job);
+                default -> throw new IllegalStateException("生成任务状态无效");
+            }
+        } catch (ImageProvider.Refused exception) {
+            mapper.fail(job.id(), exception.getMessage());
+        } catch (IOException | RuntimeException exception) {
+            LOG.warn("处理图片任务 {} 失败，异常类型 {}", job.id(), exception.getClass().getSimpleName());
+            if (job.status().equals("QUEUED")) {
+                mapper.fail(job.id(), "提交生成失败，请检查素材或稍后重试");
+            } else {
+                mapper.postpone(job.id(), now() + RETRY_INTERVAL);
+            }
+        }
+    }
+
+    private void submit(ImageJob job) throws IOException {
+        if (mapper.claim(job.id()) == 0) {
+            return;
+        }
+        List<ImageFile> images = new ArrayList<>();
+        images.add(job.parentId() == null ? files.upload(job.employeeId(), job.sceneId())
+                : files.result(job.employeeId(), job.parentId(), "preview"));
+        String prompt = prompt(job, images);
+        Region region = region(job);
+        String size = dimensions(job.ratio(), files.size(images.get(0)));
+        if (job.model().equals("wan")) {
+            mapper.running(job.id(), provider.submitWan(images, region, prompt, size), now() + POLL_INTERVAL);
+        } else {
+            mapper.saving(job.id(), provider.generateQwen(images, prompt, size), now());
+        }
+    }
+
+    private void poll(ImageJob job) throws IOException {
+        String url = provider.queryWan(job.remoteId());
+        if (url == null) {
+            mapper.postpone(job.id(), now() + POLL_INTERVAL);
+        } else {
+            mapper.saving(job.id(), url, now());
+        }
+    }
+
+    private void save(ImageJob job) throws IOException {
+        if (!files.resultSaved(job.employeeId(), job.id())) {
+            files.saveResult(job.employeeId(), job.id(), provider.download(job.resultUrl()));
+        }
+        mapper.complete(job.id());
+    }
+
+    private String prompt(ImageJob job, List<ImageFile> images) {
+        StringBuilder text = new StringBuilder("""
+                以图1为客户家的现场底图，只修改指定窗户的窗帘。
+                保留窗框、墙面、家具、原有光照、拍摄视角和空间透视。
+                保留参考布料的颜色、纹理和图案比例，按窗户尺寸表现自然垂坠、褶皱和阴影。
+                """);
+        if (job.fabricId() != null) {
+            images.add(files.upload(job.employeeId(), job.fabricId()));
+            text.append("图").append(images.size()).append("是外层布帘参考。\n");
+        }
+        if (job.sheerId() != null) {
+            images.add(files.upload(job.employeeId(), job.sheerId()));
+            text.append("图").append(images.size()).append("是靠窗的透光纱帘参考。\n");
+        }
+        if (job.parentId() == null) {
+            text.append("已有旧帘时更换为本次方案。");
+            if (images.size() == 1 && job.prompt().isBlank()) {
+                text.append("搭配浅米色自然垂坠的布帘。");
+            } else if (images.size() == 2) {
+                text.append("只使用有参考的那一层窗帘。");
+            }
+        } else {
+            text.append("以当前效果为基础，沿用用户没有要求修改的内容。");
+        }
+        Region region = region(job);
+        if (region != null) {
+            text.append(String.format(Locale.ROOT, "仅编辑图1内左 %.0f%%、上 %.0f%% 至右 %.0f%%、下 %.0f%% 的窗户。",
+                    region.left() * 100, region.top() * 100, region.right() * 100, region.bottom() * 100));
+        }
+        if (!job.prompt().isBlank()) {
+            text.append("\n客户要求：").append(job.prompt());
+        }
+        return text.toString();
+    }
+
+    private String dimensions(String ratio, Size base) {
+        double aspect = (double) base.width() / base.height();
+        if (!ratio.equals("original")) {
+            String[] parts = ratio.split(":");
+            aspect = Double.parseDouble(parts[0]) / Double.parseDouble(parts[1]);
+        }
+        aspect = Math.max(0.125, Math.min(8, aspect));
+        int width = (int) Math.round(Math.sqrt(1_440_000 * aspect));
+        int height = (int) Math.round(Math.sqrt(1_440_000 / aspect));
+        if (width > height * 8) {
+            width = height * 8;
+        }
+        if (height > width * 8) {
+            height = width * 8;
+        }
+        return width + "*" + height;
+    }
+
+    private ImageJob find(String employeeId, String id) {
+        ImageJob job = mapper.find(employeeId, id);
+        if (job == null) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "方案不存在");
+        }
+        return job;
+    }
+
+    private View view(ImageJob job) {
+        return new View(job.id(), job.parentId(), job.sceneId(), job.fabricId(), job.sheerId(), job.model(), job.ratio(),
+                job.prompt(), region(job), job.status(), job.error(), job.createdAt());
+    }
+
+    private Region region(ImageJob job) {
+        return job.region() == null ? null : json.readValue(job.region(), Region.class);
+    }
+
+    private long now() {
+        return System.currentTimeMillis();
+    }
+
+    private ResponseStatusException bad(String message) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
+    }
+}

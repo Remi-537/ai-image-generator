@@ -2,6 +2,7 @@ package com.kk.aiimagegeneratorbackend.image;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -83,26 +84,27 @@ public class ImageProvider {
         if (!providerHost && !resultHost) {
             throw new Refused("图片服务返回了无法使用的下载地址");
         }
-        HttpRequest request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(60)).GET().build();
-        HttpResponse<InputStream> response;
+        HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
         try {
-            response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            throw new IOException("下载图片时任务被中断", exception);
-        }
-        try (InputStream body = response.body()) {
-            if (response.statusCode() == 403 || response.statusCode() == 404) {
+            connection.setConnectTimeout(15_000);
+            connection.setReadTimeout(60_000);
+            connection.setInstanceFollowRedirects(false);
+            int status = connection.getResponseCode();
+            if (status == 403 || status == 404) {
                 throw new Refused("图片服务的结果文件已失效");
             }
-            if (response.statusCode() != 200) {
+            if (status != 200) {
                 throw new IOException("下载生成图片失败");
             }
-            byte[] bytes = body.readNBytes(MAX_RESULT_BYTES + 1);
-            if (bytes.length > MAX_RESULT_BYTES) {
-                throw new Refused("生成图片超出了文件大小限制");
+            try (InputStream body = connection.getInputStream()) {
+                byte[] bytes = body.readNBytes(MAX_RESULT_BYTES + 1);
+                if (bytes.length > MAX_RESULT_BYTES) {
+                    throw new Refused("生成图片超出了文件大小限制");
+                }
+                return bytes;
             }
-            return bytes;
+        } finally {
+            connection.disconnect();
         }
     }
 

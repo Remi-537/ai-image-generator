@@ -15,11 +15,8 @@ public interface EmployeeMapper {
 
     String FIELDS = "id, username, display_name AS displayName, password_hash AS passwordHash, admin, active";
 
-    @Select("SELECT " + FIELDS + " FROM employees WHERE username = #{username}")
-    Employee byUsername(String username);
-
-    @Select("SELECT " + FIELDS + " FROM employees WHERE id = #{id}")
-    Employee byId(String id);
+    @Select("SELECT COUNT(*) FROM employees WHERE admin = TRUE")
+    int administrators();
 
     @Select("SELECT " + FIELDS + " FROM employees WHERE username = #{username} FOR UPDATE")
     Employee lockUsername(String username);
@@ -48,9 +45,6 @@ public interface EmployeeMapper {
             VALUES (#{tokenHash}, #{employeeId}, #{expiresAt})
             """)
     void session(String tokenHash, String employeeId, long expiresAt);
-
-    @Delete("DELETE FROM employee_sessions WHERE expires_at <= #{now}")
-    void deleteExpired(long now);
 
     @Delete("DELETE FROM employee_sessions WHERE token_hash = #{tokenHash}")
     void logout(String tokenHash);

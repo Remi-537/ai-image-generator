@@ -1,17 +1,242 @@
 package com.kk.aiimagegeneratorbackend;
 
-import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
-@SpringBootTest(properties = {
+import javax.imageio.ImageIO;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import com.kk.aiimagegeneratorbackend.service.EmployeeService;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=jdbc:h2:mem:curtain_test;MODE=MySQL;DB_CLOSE_DELAY=-1",
         "spring.datasource.username=sa",
-        "spring.datasource.password="
+        "spring.datasource.password=",
+        "curtain.provider-key=unpaid-test-stub"
 })
 class AiImageGeneratorBackendApplicationTests {
 
-    @Test
-    void contextLoads() {
+    private static final JsonMapper JSON = new JsonMapper();
+    private static final byte[] PHOTO = photo();
+    private static final AtomicReference<JsonNode> WAN = new AtomicReference<>();
+    private static final AtomicReference<JsonNode> QWEN = new AtomicReference<>();
+    private static final HttpServer PROVIDER = provider();
+
+    @TempDir
+    static Path storage;
+
+    @LocalServerPort
+    int port;
+
+    @Autowired
+    EmployeeService employees;
+
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @DynamicPropertySource
+    static void dynamicProperties(DynamicPropertyRegistry registry) {
+        registry.add("curtain.storage", () -> storage.toString());
+        registry.add("curtain.provider-url", AiImageGeneratorBackendApplicationTests::providerUrl);
     }
 
+    @AfterAll
+    static void stopProvider() {
+        PROVIDER.stop(0);
+    }
+
+    @Test
+    void restoresJobsForTheSameAccountAndKeepsEditsAndPhotosPrivate() throws Exception {
+        employees.initializeAdministrator("test-admin", "test-admin-password".toCharArray());
+        String admin = login("test-admin", "test-admin-password");
+        JsonNode person = json(send("POST", "/employees", admin,
+                Map.of("username", "employee", "displayName", "店员", "password", "employee-start"), 201));
+        String employee = login("employee", "employee-start");
+        assertEquals(2, json(send("GET", "/employees", admin, null, 200)).size());
+        send("GET", "/employees", employee, null, 403);
+
+        String scene = upload(employee);
+        String fabric = upload(employee);
+        String sheer = upload(employee);
+        send("GET", "/assets/" + scene, admin, null, 404);
+        JsonNode job = json(send("POST", "/jobs", employee, Map.of(
+                "sceneId", scene, "fabricId", fabric, "sheerId", sheer, "model", "wan",
+                "ratio", "4:3", "prompt", "两层窗帘",
+                "region", Map.of("left", 0.1, "top", 0.2, "right", 0.8, "bottom", 0.9)), 202));
+        String id = job.path("id").asText();
+        send("POST", "/session/logout", employee, Map.of(), 204);
+        send("GET", "/jobs/" + id, employee, null, 401);
+
+        String otherDevice = login("employee", "employee-start");
+        JsonNode completed = awaitJob(otherDevice, id);
+        assertEquals(id, json(send("GET", "/jobs", otherDevice, null, 200)).get(0).path("id").asText());
+        assertEquals("wan", completed.path("model").asText());
+        assertNotNull(WAN.get());
+        assertEquals("wan2.7-image-pro", WAN.get().path("model").asText());
+        assertEquals("1384*1038", WAN.get().path("parameters").path("size").asText());
+        assertEquals(3, WAN.get().path("parameters").path("bbox_list").size());
+        assertEquals(40, WAN.get().path("parameters").path("bbox_list").get(0).get(0).get(0).asInt());
+        assertEquals(320, ImageIO.read(new ByteArrayInputStream(
+                send("GET", "/jobs/" + id + "/images/thumbnail", otherDevice, null, 200).body())).getWidth());
+        assertArrayEquals(PHOTO, send("GET", "/jobs/" + id + "/images/original", otherDevice, null, 200).body());
+        send("GET", "/jobs/" + id + "/images/thumbnail", admin, null, 404);
+
+        JsonNode edit = json(send("POST", "/jobs", otherDevice, Map.of(
+                "parentId", id, "fabricId", fabric, "sheerId", sheer, "model", "qwen", "prompt", "调整褶皱"), 202));
+        JsonNode version = awaitJob(otherDevice, edit.path("id").asText());
+        assertEquals(id, version.path("parentId").asText());
+        assertEquals(scene, version.path("sceneId").asText());
+        assertEquals("qwen-image-2.1-pro", QWEN.get().path("model").asText());
+        assertEquals(5, QWEN.get().path("input").path("messages").get(0).path("content").size());
+
+        String personId = person.path("id").asText();
+        send("POST", "/employees/" + personId + "/password", admin, Map.of("password", "employee-reset"), 204);
+        send("GET", "/jobs", otherDevice, null, 401);
+        String resetSession = login("employee", "employee-reset");
+        assertEquals(2, json(send("GET", "/jobs", resetSession, null, 200)).size());
+        send("POST", "/employees/" + personId + "/status", admin, Map.of("active", false), 204);
+        send("GET", "/jobs", resetSession, null, 401);
+        send("POST", "/session", null, Map.of("username", "employee", "password", "employee-reset"), 401);
+    }
+
+    private String login(String username, String password) throws Exception {
+        return json(send("POST", "/session", null, Map.of("username", username, "password", password), 200))
+                .path("token").asText();
+    }
+
+    private String upload(String token) throws Exception {
+        var multipart = new ByteArrayOutputStream();
+        multipart.writeBytes(("--curtain\r\nContent-Disposition: form-data; name=\"file\"; filename=\"photo.png\"\r\n"
+                + "Content-Type: image/png\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        multipart.writeBytes(PHOTO);
+        multipart.writeBytes("\r\n--curtain--\r\n".getBytes(StandardCharsets.UTF_8));
+        HttpRequest request = request("/assets", token).header("Content-Type", "multipart/form-data; boundary=curtain")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(multipart.toByteArray())).build();
+        return json(exchange(request, 201)).path("id").asText();
+    }
+
+    private JsonNode awaitJob(String token, String id) throws Exception {
+        long until = System.nanoTime() + Duration.ofSeconds(22).toNanos();
+        while (System.nanoTime() < until) {
+            JsonNode job = json(send("GET", "/jobs/" + id, token, null, 200));
+            String status = job.path("status").asText();
+            assertFalse(status.equals("FAILED"), job.toString());
+            if (status.equals("COMPLETED")) {
+                return job;
+            }
+            Thread.sleep(250);
+        }
+        throw new AssertionError("任务未在预计时间内完成");
+    }
+
+    private HttpRequest.Builder request(String path, String token) {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api" + path))
+                .timeout(Duration.ofSeconds(5));
+        if (token != null) {
+            request.header("Authorization", "Bearer " + token);
+        }
+        return request;
+    }
+
+    private HttpResponse<byte[]> send(String method, String path, String token, Map<String, ?> body, int expected)
+            throws Exception {
+        var request = request(path, token);
+        if (body != null) {
+            request.header("Content-Type", "application/json");
+        }
+        return exchange(request.method(method, body == null
+                ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)))
+                .build(), expected);
+    }
+
+    private HttpResponse<byte[]> exchange(HttpRequest request, int expected) throws Exception {
+        HttpResponse<byte[]> response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(expected, response.statusCode(), () -> request.uri() + " " +
+                new String(response.body(), StandardCharsets.UTF_8));
+        return response;
+    }
+
+    private JsonNode json(HttpResponse<byte[]> response) {
+        return JSON.readTree(response.body());
+    }
+
+    private static String providerUrl() {
+        return "http://127.0.0.1:" + PROVIDER.getAddress().getPort();
+    }
+
+    private static HttpServer provider() {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/v1/services/aigc/image-generation/generation", exchange -> {
+                WAN.set(JSON.readTree(exchange.getRequestBody()));
+                assertTrue("enable".equals(exchange.getRequestHeaders().getFirst("X-DashScope-Async")));
+                reply(exchange, "application/json", JSON.writeValueAsBytes(
+                        Map.of("output", Map.of("task_id", "wan-test", "task_status", "PENDING"))));
+            });
+            server.createContext("/api/v1/tasks/wan-test", exchange -> result(exchange));
+            server.createContext("/api/v1/services/aigc/multimodal-generation/generation", exchange -> {
+                QWEN.set(JSON.readTree(exchange.getRequestBody()));
+                result(exchange);
+            });
+            server.createContext("/fixture.png", exchange -> reply(exchange, "image/png", PHOTO));
+            server.start();
+            return server;
+        } catch (IOException exception) {
+            throw new IllegalStateException("无法启动模拟模型服务", exception);
+        }
+    }
+
+    private static void result(HttpExchange exchange) throws IOException {
+        Object choices = List.of(Map.of("message", Map.of("content",
+                List.of(Map.of("image", providerUrl() + "/fixture.png")))));
+        reply(exchange, "application/json", JSON.writeValueAsBytes(
+                Map.of("output", Map.of("task_status", "SUCCEEDED", "choices", choices))));
+    }
+
+    private static void reply(HttpExchange exchange, String type, byte[] data) throws IOException {
+        try (exchange) {
+            exchange.getResponseHeaders().set("Content-Type", type);
+            exchange.sendResponseHeaders(200, data.length);
+            exchange.getResponseBody().write(data);
+        }
+    }
+
+    private static byte[] photo() {
+        try (var output = new ByteArrayOutputStream()) {
+            ImageIO.write(new BufferedImage(400, 300, BufferedImage.TYPE_INT_RGB), "png", output);
+            return output.toByteArray();
+        } catch (IOException exception) {
+            throw new IllegalStateException("无法生成测试图片", exception);
+        }
+    }
 }

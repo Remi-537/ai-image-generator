@@ -19,5 +19,3 @@ curtain:
   storage: ${CURTAIN_STORAGE:./data}
   provider-url: ${CURTAIN_PROVIDER_URL:https://maas.qianwenaiapi.com}
   provider-key: ${DASHSCOPE_API_KEY:}
-  admin-user: ${CURTAIN_ADMIN_USER:}
-  admin-password: ${CURTAIN_ADMIN_PASSWORD:}

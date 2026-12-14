@@ -1,5 +1,6 @@
 package com.kk.aiimagegeneratorbackend.service.impl;
 
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -9,9 +10,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.ApplicationArguments;
-import org.springframework.boot.ApplicationRunner;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -25,32 +23,20 @@ import com.kk.aiimagegeneratorbackend.model.Employee.Profile;
 import com.kk.aiimagegeneratorbackend.service.EmployeeService;
 
 @Service
-public class EmployeeServiceImpl implements EmployeeService, ApplicationRunner {
+public class EmployeeServiceImpl implements EmployeeService {
 
     private final EmployeeMapper mapper;
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder(12);
-    private final String adminUser;
-    private final String adminPassword;
-
-    public EmployeeServiceImpl(EmployeeMapper mapper, @Value("${curtain.admin-user}") String adminUser,
-                               @Value("${curtain.admin-password}") String adminPassword) {
+    public EmployeeServiceImpl(EmployeeMapper mapper) {
         this.mapper = mapper;
-        this.adminUser = adminUser;
-        this.adminPassword = adminPassword;
     }
 
     @Override
-    public void run(ApplicationArguments args) {
-        if (adminUser.isBlank() && adminPassword.isBlank()) {
-            return;
+    public void initializeAdministrator(String username, char[] password) {
+        if (mapper.administrators() != 0) {
+            throw new IllegalStateException("数据库已存在管理员");
         }
-        String name = username(adminUser);
-        Employee existing = mapper.byUsername(name);
-        if (existing == null) {
-            insert(name, "管理员", adminPassword, true);
-        } else if (!existing.admin()) {
-            throw new IllegalStateException("管理员账号与现有员工账号重复");
-        }
+        insert(username(username), "管理员", CharBuffer.wrap(password), true);
     }
 
     @Override
@@ -128,7 +114,7 @@ public class EmployeeServiceImpl implements EmployeeService, ApplicationRunner {
         updatePassword(managedEmployee(id).id(), password);
     }
 
-    private Employee insert(String username, String name, String password, boolean admin) {
+    private Employee insert(String username, String name, CharSequence password, boolean admin) {
         Employee employee = new Employee(UUID.randomUUID().toString(), username, name, encode(password), admin, true);
         try {
             mapper.insert(employee);
@@ -151,8 +137,8 @@ public class EmployeeServiceImpl implements EmployeeService, ApplicationRunner {
         mapper.revokeSessions(id);
     }
 
-    private String encode(String password) {
-        if (password == null || password.length() < 8 || password.getBytes(StandardCharsets.UTF_8).length > 72) {
+    private String encode(CharSequence password) {
+        if (password == null || password.length() < 8 || StandardCharsets.UTF_8.encode(CharBuffer.wrap(password)).remaining() > 72) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "密码至少 8 个字符，且不能超过 72 字节");
         }
         return encoder.encode(password);

@@ -6,14 +6,18 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.net.InetAddresses
 import android.net.Uri
 import android.os.Build
 import android.util.AtomicFile
+
+import androidx.annotation.RequiresApi
 
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -48,6 +52,9 @@ internal data class Job(val json: JSONObject) {
     val status: String get() = json.getString("status")
     val error: String? get() = optional("error")
     val createdAt: Long get() = json.getLong("createdAt")
+    val region: Region? get() = json.optJSONObject("region")?.let {
+        Region(it.getDouble("left"), it.getDouble("top"), it.getDouble("right"), it.getDouble("bottom"))
+    }
     val complete: Boolean get() = status == "COMPLETED"
     val pending: Boolean get() = status in setOf("QUEUED", "SUBMITTING", "RUNNING", "SAVING")
 
@@ -61,6 +68,15 @@ internal class ApiFailure(val status: Int, message: String) : IOException(messag
 internal class CurtainRepository(private val context: Context) {
     private val preferences = context.getSharedPreferences("curtain", Context.MODE_PRIVATE)
     private val url = BuildConfig.CURTAIN_API_URL.trimEnd('/') + "/api"
+
+    @RequiresApi(29)
+    fun isLocalServer(): Boolean {
+        val host = URI.create(url).host.orEmpty().lowercase().trim('[', ']')
+        if (!InetAddresses.isNumericAddress(host)) return host.endsWith(".local")
+        val address = InetAddresses.parseNumericAddress(host)
+        val uniqueLocal = ':' in host && address.address[0].toInt() and 0xfe == 0xfc
+        return address.isSiteLocalAddress || address.isLinkLocalAddress || uniqueLocal
+    }
 
     fun session(): Session? = preferences.getString("session", null)?.let { Session.read(JSONObject(it)) }
 

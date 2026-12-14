@@ -12,9 +12,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import jakarta.annotation.PreDestroy;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
@@ -35,10 +34,11 @@ import com.kk.aiimagegeneratorbackend.model.ImageJob.Request;
 import com.kk.aiimagegeneratorbackend.model.ImageJob.View;
 import com.kk.aiimagegeneratorbackend.service.ImageJobService;
 
+@Slf4j
 @Service
+@ConditionalOnWebApplication
 public class ImageJobServiceImpl implements ImageJobService {
 
-    private static final Logger LOG = LoggerFactory.getLogger(ImageJobServiceImpl.class);
     private static final int WORKERS = 3;
     private static final long POLL_INTERVAL = 5_000;
     private static final long RETRY_INTERVAL = 30_000;
@@ -178,6 +178,7 @@ public class ImageJobServiceImpl implements ImageJobService {
         try {
             if (now() - job.createdAt() > MAX_AGE) {
                 mapper.fail(job.id(), "生成任务已超时，请重新提交");
+                log.warn("图片任务 {} 已超时", job.id());
                 return;
             }
             switch (job.status()) {
@@ -188,8 +189,9 @@ public class ImageJobServiceImpl implements ImageJobService {
             }
         } catch (ImageProvider.Refused exception) {
             mapper.fail(job.id(), exception.getMessage());
+            log.warn("图片任务 {} 使用 {} 生成失败，原因：{}", job.id(), job.model(), exception.getMessage());
         } catch (IOException | RuntimeException exception) {
-            LOG.warn("处理图片任务 {} 失败，异常类型 {}", job.id(), exception.getClass().getSimpleName());
+            log.warn("处理图片任务 {} 失败，异常类型 {}", job.id(), exception.getClass().getSimpleName());
             if (job.status().equals("QUEUED")) {
                 mapper.fail(job.id(), "提交生成失败，请检查素材或稍后重试");
             } else {
@@ -202,11 +204,12 @@ public class ImageJobServiceImpl implements ImageJobService {
         if (mapper.claim(job.id()) == 0) {
             return;
         }
+        log.info("提交图片任务 {}，模型 {}", job.id(), job.model());
         List<ImageFile> images = new ArrayList<>();
         images.add(job.parentId() == null ? files.upload(job.employeeId(), job.sceneId())
                 : files.result(job.employeeId(), job.parentId(), "preview"));
-        String prompt = prompt(job, images);
         Region region = region(job);
+        String prompt = prompt(job, images, region);
         String size = dimensions(job.ratio(), files.size(images.get(0)));
         if (job.model().equals("wan")) {
             mapper.running(job.id(), provider.submitWan(images, region, prompt, size), now() + POLL_INTERVAL);
@@ -229,9 +232,10 @@ public class ImageJobServiceImpl implements ImageJobService {
             files.saveResult(job.employeeId(), job.id(), provider.download(job.resultUrl()));
         }
         mapper.complete(job.id());
+        log.info("图片任务 {} 已完成，模型 {}", job.id(), job.model());
     }
 
-    private String prompt(ImageJob job, List<ImageFile> images) {
+    private String prompt(ImageJob job, List<ImageFile> images, Region region) {
         StringBuilder text = new StringBuilder("""
                 以图1为客户家的现场底图，只修改指定窗户的窗帘。
                 保留窗框、墙面、家具、原有光照、拍摄视角和空间透视。
@@ -254,8 +258,11 @@ public class ImageJobServiceImpl implements ImageJobService {
             }
         } else {
             text.append("以当前效果为基础，沿用用户没有要求修改的内容。");
+            if (job.model().equals("qwen")) {
+                images.add(files.upload(job.employeeId(), job.sceneId()));
+                text.append("图").append(images.size()).append("是现场照片，仅用来核对窗框、房间布局和光线。");
+            }
         }
-        Region region = region(job);
         if (region != null) {
             text.append(String.format(Locale.ROOT, "仅编辑图1内左 %.0f%%、上 %.0f%% 至右 %.0f%%、下 %.0f%% 的窗户。",
                     region.left() * 100, region.top() * 100, region.right() * 100, region.bottom() * 100));
@@ -267,11 +274,14 @@ public class ImageJobServiceImpl implements ImageJobService {
     }
 
     private String dimensions(String ratio, Size base) {
-        double aspect = (double) base.width() / base.height();
         if (!ratio.equals("original")) {
             String[] parts = ratio.split(":");
-            aspect = Double.parseDouble(parts[0]) / Double.parseDouble(parts[1]);
+            int widthUnits = Integer.parseInt(parts[0]);
+            int heightUnits = Integer.parseInt(parts[1]);
+            int factor = (int) Math.sqrt(1_440_000.0 / (widthUnits * heightUnits));
+            return (widthUnits * factor) + "*" + (heightUnits * factor);
         }
+        double aspect = (double) base.width() / base.height();
         aspect = Math.max(0.125, Math.min(8, aspect));
         int width = (int) Math.round(Math.sqrt(1_440_000 * aspect));
         int height = (int) Math.round(Math.sqrt(1_440_000 / aspect));

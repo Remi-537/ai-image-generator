@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
@@ -29,6 +30,7 @@ import com.kk.aiimagegeneratorbackend.service.EmployeeService;
 import com.kk.aiimagegeneratorbackend.service.ImageJobService;
 
 @RestController
+@ConditionalOnWebApplication
 @RequestMapping("/api")
 public class ImageJobController {
 

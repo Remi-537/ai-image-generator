@@ -9,6 +9,8 @@ public interface EmployeeService {
     record Login(String token, Profile employee) {
     }
 
+    void initializeAdministrator(String username, char[] password);
+
     Login login(String username, String password);
 
     Profile authenticate(String authorization);

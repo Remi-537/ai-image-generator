@@ -12,6 +12,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.os.Build
@@ -30,6 +31,7 @@ import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -69,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     private val ratios = linkedMapOf("original" to "沿用照片", "1:1" to "1:1", "4:3" to "4:3",
         "3:4" to "3:4", "16:9" to "16:9", "9:16" to "9:16")
     private val ratioFamilies = listOf("original", "1:1", "4:3", "16:9")
+    private val resolutions = linkedMapOf("1K" to "1K", "2K" to "2K")
     private val directions = linkedMapOf("source" to "跟随照片", "landscape" to "横屏", "portrait" to "竖屏")
     private val models = linkedMapOf("auto" to "自动", "wan" to "万相", "qwen" to "千问")
     private val repo by lazy { CurtainRepository(applicationContext) }
@@ -84,6 +87,7 @@ class MainActivity : AppCompatActivity() {
     private var jobs = emptyList<Job>()
     private var screen = Screen.LOGIN
     private var renderedScreen: Screen? = null
+    private var viewerReturn: (() -> Unit)? = null
     private var detailId: String? = null
     private var compare = false
     private var draft = Draft()
@@ -116,7 +120,6 @@ class MainActivity : AppCompatActivity() {
                 Slot.SCENE -> {
                     target.scene = it
                     target.region = null
-                    target.sceneSize = null
                 }
                 Slot.FABRIC -> target.fabric = it
                 Slot.SHEER -> target.sheer = it
@@ -169,7 +172,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when (screen) {
-                    Screen.VIEWER -> showDetail()
+                    Screen.VIEWER -> closeViewer()
                     Screen.DETAIL -> showHistory()
                     Screen.HISTORY -> backFromHistory()
                     Screen.FORM -> backFromForm()
@@ -230,6 +233,7 @@ class MainActivity : AppCompatActivity() {
         repo.saveSession(null)
         jobs = emptyList()
         bitmaps.evictAll()
+        viewerReturn = null
         draft = Draft()
         historyReturn = null
         compare = false
@@ -485,15 +489,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun openForm(parent: Job?, retry: Job? = null) {
         val source = retry ?: parent
-        val resolution = when (source?.resolution) {
-            "2K", "high" -> "2K"
-            else -> "1K"
-        }
         draft = Draft(parent = retry?.parentId ?: parent?.id, returnJobId = source?.id, scene = source?.sceneId,
             fabric = source?.fabricId, sheer = source?.sheerId,
             ratio = OutputSize.ratioFamily(source?.ratio ?: "original"),
             direction = OutputSize.direction(source?.ratio ?: "original"),
-            resolution = resolution, model = retry?.model ?: "auto",
+            resolution = OutputSize.resolutionTier(source?.resolution), model = retry?.model ?: "auto",
             prompt = source?.prompt.orEmpty(), region = retry?.region)
         screen = Screen.FORM
         formScroll = null
@@ -517,16 +517,9 @@ class MainActivity : AppCompatActivity() {
         header(title, ::backFromForm, action = if (isPlacement) "历史记录" else null, click = { openHistory() })
         val (scroll, content) = column()
         val base = scenePath()
-        val target = draft
         val parameters = LinearLayout(this)
         content.addView(text(if (draft.parent == null) "现场照片" else "当前效果图", 17, ink, true), spaced(9, 4))
-        val scene = photoTile(Slot.SCENE, base, true) { photo ->
-            val size = photo.width to photo.height
-            if (draft === target && screen == Screen.FORM && scenePath() == base && target.sceneSize != size) {
-                target.sceneSize = size
-                renderParameters(parameters)
-            }
-        }
+        val scene = photoTile(Slot.SCENE, base, true)
         (scene.layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(5)
         content.addView(scene)
         if (base != null) {
@@ -573,7 +566,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderParameters(row: LinearLayout) {
         row.removeAllViews()
-        val aspect = OutputSize.outputRatio(draft.ratio, draft.direction)
         val ratioOptions = ratioFamilies.associateWith { family ->
             val ratio = if (family == "original") family else OutputSize.outputRatio(family, draft.direction)
             ratios.getValue(ratio)
@@ -584,12 +576,9 @@ class MainActivity : AppCompatActivity() {
             renderParameters(row)
         }, weighted(7))
 
-        val sizes = listOf("1K", "2K").mapNotNull { resolution ->
-            OutputSize.label(aspect, resolution, draft.sceneSize)?.let { resolution to it }
-        }.toMap()
-        row.addView(parameter("分辨率", sizes, draft.resolution, empty = "选择照片") {
+        row.addView(parameter("分辨率", resolutions, draft.resolution) {
             draft.resolution = it
-        }, LinearLayout.LayoutParams(0, -2, 1.25f).apply { marginEnd = dp(7) })
+        }, weighted(7))
 
         val directionOptions = when (draft.ratio) {
             "1:1" -> emptyMap()
@@ -626,20 +615,13 @@ class MainActivity : AppCompatActivity() {
     private fun material(slot: Slot, label: String, id: String?): View {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val title = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
-            title.addView(text(label, 16, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
-            if (id != null) {
-                title.addView(button("移除") {
-                    if (slot == Slot.FABRIC) draft.fabric = null else draft.sheer = null
-                    renderForm()
-                })
-            }
+            val title = text(label, 16, ink, true).apply { gravity = Gravity.CENTER_VERTICAL }
             addView(title, LinearLayout.LayoutParams(-1, dp(44)))
             addView(photoTile(slot, id?.let(repo::asset), false))
         }
     }
 
-    private fun photoTile(slot: Slot, path: String?, large: Boolean, ready: (Bitmap) -> Unit = {}): View {
+    private fun photoTile(slot: Slot, path: String?, large: Boolean): View {
         val tile = FrameLayout(this).apply {
             background = outlined(uploadSurface, 7)
             clipToOutline = true
@@ -664,20 +646,47 @@ class MainActivity : AppCompatActivity() {
             }
             tile.addView(add, FrameLayout.LayoutParams(-1, -1))
         } else {
-            val image = image(label)
+            val image = image("查看" + label).apply {
+                setOnClickListener {
+                    val offset = formScroll?.scrollY ?: 0
+                    showViewer(path, path) {
+                        screen = Screen.FORM
+                        renderForm(offset)
+                    }
+                }
+            }
             tile.addView(image, FrameLayout.LayoutParams(-1, -1))
-            thumbnail(image, path, ready)
+            thumbnail(image, path)
             if (slot != Slot.SCENE || draft.parent == null) {
-                val change = button("更换") { pick(slot) }
-                change.background = RippleDrawable(blueRipple, outlined(uploadSurface, 7), null)
-                change.contentDescription = "更换" + label
-                tile.addView(change, FrameLayout.LayoutParams(-2, dp(44), Gravity.END or Gravity.BOTTOM).apply {
-                    marginEnd = dp(7)
-                    bottomMargin = dp(7)
-                })
+                val change = photoAction(R.drawable.ic_photo_replace, "更换" + label) { pick(slot) }
+                val remove = photoAction(R.drawable.ic_photo_remove, "移除" + label) { removePhoto(slot) }
+                tile.addView(change, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.START or Gravity.BOTTOM))
+                tile.addView(remove, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.END or Gravity.TOP))
             }
         }
         return tile
+    }
+
+    private fun photoAction(icon: Int, label: String, onClick: () -> Unit) = ImageButton(this).apply {
+        setImageResource(icon)
+        contentDescription = label
+        scaleType = ImageView.ScaleType.CENTER
+        setPadding(0, 0, 0, 0)
+        background = InsetDrawable(RippleDrawable(blueRipple, outlined(surface, 16), null), dp(6))
+        isEnabled = draft.uploading == null && !draft.submitting
+        setOnClickListener { onClick() }
+    }
+
+    private fun removePhoto(slot: Slot) {
+        when (slot) {
+            Slot.SCENE -> {
+                draft.scene = null
+                draft.region = null
+            }
+            Slot.FABRIC -> draft.fabric = null
+            Slot.SHEER -> draft.sheer = null
+        }
+        renderForm()
     }
 
     private fun pick(slot: Slot) {
@@ -758,7 +767,7 @@ class MainActivity : AppCompatActivity() {
         if (job.pending) content.addView(loadingBar(status(job)), spaced(10))
         val ratioLabel = ratios[job.ratio] ?: ratios.getValue("original")
         val directionLabel = directions[OutputSize.direction(job.ratio)]?.takeUnless { it == "跟随照片" }
-        val sizeLabel = OutputSize.label(job.ratio, job.resolution, null)
+        val sizeLabel = OutputSize.resolutionTier(job.resolution)
         val specs = listOfNotNull(ratioLabel, sizeLabel, directionLabel).joinToString("  ·  ")
         content.addView(text(date(job) + "  ·  " + specs, 14, muted), spaced(15))
         if (job.complete) {
@@ -789,9 +798,16 @@ class MainActivity : AppCompatActivity() {
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
     }
 
-    private fun showViewer(small: String, large: String) {
+    private fun closeViewer() {
+        val back = viewerReturn
+        viewerReturn = null
+        back?.invoke()
+    }
+
+    private fun showViewer(small: String, large: String, back: () -> Unit = ::showDetail) {
+        viewerReturn = back
         screen = Screen.VIEWER
-        header("查看图片", ::showDetail)
+        header("查看图片", ::closeViewer)
         val zoom = ZoomPhotoView(this).apply {
             setBackgroundColor(ink)
             contentDescription = "可放大和缩小的照片"
@@ -867,20 +883,16 @@ class MainActivity : AppCompatActivity() {
         return bitmap
     }
 
-    private fun thumbnail(view: ImageView, path: String, ready: (Bitmap) -> Unit = {}) {
+    private fun thumbnail(view: ImageView, path: String) {
         view.tag = path
         view.setImageDrawable(null)
         val account = session ?: return
         bitmaps.get(account.id + path)?.let {
             view.setImageBitmap(it)
-            ready(it)
             return
         }
         authenticated({ bitmap(it, path) }, { photo ->
-            if (view.tag == path) {
-                view.setImageBitmap(photo)
-                ready(photo)
-            }
+            if (view.tag == path) view.setImageBitmap(photo)
         }, {})
     }
 
@@ -1114,7 +1126,6 @@ class MainActivity : AppCompatActivity() {
         var ratio: String = "original",
         var direction: String = "source",
         var resolution: String = "1K",
-        var sceneSize: Pair<Int, Int>? = null,
         var prompt: String = "",
         var advanced: Boolean = false,
         var region: Region? = null,

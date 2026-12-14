@@ -2,6 +2,8 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
+val curtainApiUrl = providers.gradleProperty("curtainApiUrl").orElse("http://10.0.2.2:8080")
+
 android {
     namespace = "com.kk.ai_image_generator_app"
     compileSdk {
@@ -14,8 +16,13 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
+        buildConfigField("String", "CURTAIN_API_URL", "\"${curtainApiUrl.get()}\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {

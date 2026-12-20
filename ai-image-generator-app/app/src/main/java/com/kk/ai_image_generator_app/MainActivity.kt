@@ -8,7 +8,9 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -23,10 +25,13 @@ import android.text.InputFilter
 import android.text.InputType
 import android.transition.Fade
 import android.transition.TransitionManager
+import android.transition.TransitionSet
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -85,6 +90,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var root: LinearLayout
+    private val navigation by lazy { BottomNavigation() }
     private var session: Session? = null
     private var jobs = emptyList<Job>()
     private var screen = Screen.LOGIN
@@ -162,10 +168,15 @@ class MainActivity : AppCompatActivity() {
         }
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(paper)
         }
-        setContentView(root)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(paper)
+            addView(root, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(navigation, LinearLayout.LayoutParams(-1, -2))
+        }
+        setContentView(layout)
+        ViewCompat.setOnApplyWindowInsetsListener(layout) { view, insets ->
             val padding = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
                 or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
@@ -295,7 +306,6 @@ class MainActivity : AppCompatActivity() {
         content.addView(placement, LinearLayout.LayoutParams(-1, dp(60)).apply { topMargin = dp(4) })
         content.addView(separator())
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        bottomNavigation()
     }
 
     private fun openHistory() {
@@ -456,7 +466,6 @@ class MainActivity : AppCompatActivity() {
         })
         content.addView(separator())
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        bottomNavigation()
     }
 
     private fun changePassword() {
@@ -965,9 +974,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun clearPage() {
-        if (renderedScreen != null && renderedScreen != screen && root.isLaidOut && ValueAnimator.areAnimatorsEnabled()) {
-            TransitionManager.beginDelayedTransition(root, Fade().apply { duration = 170 })
+        val animate = renderedScreen != null && renderedScreen != screen &&
+            root.isLaidOut && ValueAnimator.areAnimatorsEnabled()
+        val showNavigation = screen == Screen.HOME || screen == Screen.ACCOUNT
+        val switchTab = showNavigation && navigation.visibility == View.VISIBLE
+        if (animate) {
+            TransitionManager.endTransitions(root)
+            val transition = if (switchTab) {
+                TransitionSet().setOrdering(TransitionSet.ORDERING_SEQUENTIAL)
+                    .addTransition(Fade(Fade.OUT).setDuration(60))
+                    .addTransition(Fade(Fade.IN).setDuration(100))
+            } else Fade().apply { duration = 170 }
+            TransitionManager.beginDelayedTransition(root, transition)
         }
+        bottomNavigation(showNavigation, animate && switchTab)
         renderedScreen = screen
         root.removeAllViews()
     }
@@ -983,32 +1003,101 @@ class MainActivity : AppCompatActivity() {
         contentDescription = label
     }
 
-    private fun bottomNavigation() {
-        val bar = LinearLayout(this).apply {
-            setBackgroundColor(surface)
-            addView(navigationTab("工具", R.drawable.ic_nav_tools, screen == Screen.HOME, ::showHome), weighted(0))
-            addView(navigationTab("我的", R.drawable.ic_nav_account, screen == Screen.ACCOUNT, ::showAccount), weighted(0))
+    private fun bottomNavigation(visible: Boolean, animate: Boolean) {
+        navigation.visibility = if (visible) View.VISIBLE else View.GONE
+        if (visible) {
+            navigation.select(if (screen == Screen.HOME) 0 else 1, animate)
+        } else {
+            navigation.stopAnimation()
         }
-        root.addView(separator())
-        root.addView(bar, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun navigationTab(label: String, icon: Int, selected: Boolean, onSelect: () -> Unit) =
-        button(label) { if (!selected) onSelect() }.apply {
-            val color = if (selected) primary else muted
-            val drawable = getDrawable(icon)?.mutate()?.apply { setTint(color) }
-            isSelected = selected
+    private inner class BottomNavigation : LinearLayout(this@MainActivity) {
+        private val tabs = listOf(
+            navigationTab("工具", R.drawable.ic_nav_tools, ::showHome),
+            navigationTab("我的", R.drawable.ic_nav_account, ::showAccount)
+        )
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val ease = AccelerateDecelerateInterpolator()
+        private var indicatorPosition = 0f
+        private var indicatorScale = 1f
+        private var animation: ValueAnimator? = null
+
+        init {
+            visibility = View.GONE
+            setBackgroundColor(surface)
+            setWillNotDraw(false)
+            tabs.forEach { addView(it, weighted(0)) }
+        }
+
+        fun select(index: Int, animate: Boolean) {
+            tabs.forEachIndexed { position, tab ->
+                tab.isSelected = position == index
+                val color = if (tab.isSelected) primary else muted
+                tab.setTextColor(color)
+                tab.compoundDrawablesRelative[1].setTint(color)
+            }
+            stopAnimation()
+            if (!animate) {
+                indicatorPosition = index.toFloat()
+                indicatorScale = 1f
+                invalidate()
+                return
+            }
+
+            val startPosition = indicatorPosition
+            val startScale = indicatorScale
+            animation = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 210
+                interpolator = LinearInterpolator()
+                addUpdateListener {
+                    val progress = it.animatedFraction
+                    // 先收缩，再移动，最后在目标图标下展开。
+                    val movement = ease.getInterpolation(((progress - 0.23f) / 0.51f).coerceIn(0f, 1f))
+                    indicatorPosition = startPosition + (index - startPosition) * movement
+                    indicatorScale = if (progress < 0.23f) {
+                        startScale + (0.34f - startScale) * ease.getInterpolation(progress / 0.23f)
+                    } else {
+                        0.34f + 0.66f * ease.getInterpolation(((progress - 0.74f) / 0.26f).coerceIn(0f, 1f))
+                    }
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        fun stopAnimation() {
+            animation?.cancel()
+            animation = null
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            paint.color = line
+            canvas.drawRect(0f, 0f, width.toFloat(), dp(1).toFloat(), paint)
+            val first = tabs[0]
+            val second = tabs[1]
+            val start = first.left + first.width / 2f
+            val end = second.left + second.width / 2f
+            val centerY = first.top + first.paddingTop + first.compoundDrawablesRelative[1].intrinsicHeight / 2f
+            paint.color = accentSurface
+            canvas.drawCircle(start + (end - start) * indicatorPosition, centerY, dp(18) * indicatorScale, paint)
+        }
+    }
+
+    private fun navigationTab(label: String, icon: Int, onSelect: () -> Unit) =
+        button(label) { if (!it.isSelected) onSelect() }.apply {
+            val drawable = getDrawable(icon)?.mutate()
             background = RippleDrawable(blueRipple, null, ColorDrawable(Color.WHITE))
             stateListAnimator = null
             elevation = 0f
-            gravity = Gravity.CENTER
-            minHeight = dp(55)
-            setPadding(0, dp(6), 0, dp(6))
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            minHeight = dp(61)
+            setPadding(0, dp(9), 0, dp(6))
             textSize = 11f
             setTypeface(typeface, Typeface.NORMAL)
-            setTextColor(color)
             setCompoundDrawablesRelativeWithIntrinsicBounds(null, drawable, null, null)
-            compoundDrawablePadding = dp(3)
+            compoundDrawablePadding = dp(6)
         }
 
     private fun column(): Pair<ScrollView, LinearLayout> {

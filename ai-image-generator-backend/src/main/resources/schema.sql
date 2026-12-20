@@ -1,3 +1,6 @@
+create database if not EXISTS curtain_studio;
+use curtain_studio;
+
 CREATE TABLE IF NOT EXISTS employees (
     id VARCHAR(36) PRIMARY KEY,
     username VARCHAR(40) NOT NULL UNIQUE,

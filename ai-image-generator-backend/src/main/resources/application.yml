@@ -5,8 +5,8 @@ spring:
     active: ${SPRING_ACTIVE:dev}
   datasource:
     url: ${CURTAIN_DB_URL:jdbc:mysql://127.0.0.1:3306/curtain_studio}
-    username: ${CURTAIN_DB_USER:curtain}
-    password: ${CURTAIN_DB_PASSWORD:}
+    username: ${CURTAIN_DB_USER:root}
+    password: ${CURTAIN_DB_PASSWORD:123456}
   sql:
     init:
       mode: always
@@ -18,4 +18,4 @@ spring:
 curtain:
   storage: ${CURTAIN_STORAGE:./data}
   provider-url: ${CURTAIN_PROVIDER_URL:https://maas.qianwenaiapi.com}
-  provider-key: ${DASHSCOPE_API_KEY:}
+  provider-key: ${DASHSCOPE_API_KEY:sk-5d9d3f754d5d45f7b6d60169e4f9afba}

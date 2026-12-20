@@ -73,7 +73,7 @@ public class EmployeeServiceImpl implements EmployeeService {
     @Transactional
     public void changePassword(Profile employee, String current, String password) {
         Employee account = mapper.lockId(employee.id());
-        if (current == null || current.getBytes(StandardCharsets.UTF_8).length > 72
+        if (account == null || current == null || current.getBytes(StandardCharsets.UTF_8).length > 72
                 || !account.active() || !encoder.matches(current, account.passwordHash())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前密码不正确");
         }
@@ -87,13 +87,42 @@ public class EmployeeServiceImpl implements EmployeeService {
     }
 
     @Override
+    public Profile detail(Profile admin, String id) {
+        requireAdmin(admin);
+        Employee employee = mapper.find(id);
+        if (employee == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到员工");
+        return employee.profile();
+    }
+
+    @Override
     public Profile create(Profile admin, String username, String displayName, String password) {
         requireAdmin(admin);
-        String name = displayName == null ? "" : displayName.strip();
-        if (name.isEmpty() || name.length() > 60) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请输入 1 至 60 个字符的员工姓名");
+        return insert(username(username), displayName(displayName), password, false).profile();
+    }
+
+    @Override
+    @Transactional
+    public Profile update(Profile admin, String id, String username, String displayName) {
+        requireAdmin(admin);
+        Employee employee = managedEmployee(id);
+        String account = username(username);
+        String name = displayName(displayName);
+        try {
+            mapper.updateProfile(employee.id(), account, name);
+        } catch (DuplicateKeyException exception) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "该员工账号已存在");
         }
-        return insert(username(username), name, password, false).profile();
+        return new Profile(employee.id(), account, name, false, employee.active());
+    }
+
+    @Override
+    @Transactional
+    public void delete(Profile admin, String id) {
+        requireAdmin(admin);
+        Employee employee = managedEmployee(id);
+        mapper.active(employee.id(), false);
+        mapper.markDeleted(employee.id(), System.currentTimeMillis());
+        mapper.revokeSessions(employee.id());
     }
 
     @Override
@@ -150,6 +179,14 @@ public class EmployeeServiceImpl implements EmployeeService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "账号需为 3 至 40 位字母、数字、点或下划线、短横线");
         }
         return normalized;
+    }
+
+    private String displayName(String displayName) {
+        String name = displayName == null ? "" : displayName.strip();
+        if (name.isEmpty() || name.length() > 60) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请输入 1 至 60 个字符的员工姓名");
+        }
+        return name;
     }
 
     private void requireAdmin(Profile employee) {

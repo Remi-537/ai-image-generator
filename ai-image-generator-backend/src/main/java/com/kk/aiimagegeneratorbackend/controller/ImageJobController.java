@@ -43,10 +43,11 @@ public class ImageJobController {
     }
 
     @PostMapping("/assets")
-    @ResponseStatus(HttpStatus.CREATED)
-    public Map<String, String> upload(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                                      @RequestParam("file") MultipartFile file) throws IOException {
-        return Map.of("id", jobs.upload(owner(token), file.getBytes()));
+    public ResponseEntity<Map<String, String>> upload(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
+            @RequestParam("file") MultipartFile file) throws IOException {
+        if (file.getSize() > 12L * 1024 * 1024) return ApiErrors.imageUploadTooLarge();
+        return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", jobs.upload(owner(token), file.getBytes())));
     }
 
     @GetMapping("/assets/{id}")

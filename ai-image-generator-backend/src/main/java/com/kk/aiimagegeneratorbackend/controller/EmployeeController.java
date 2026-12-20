@@ -4,7 +4,9 @@ import java.util.List;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -50,11 +52,30 @@ public class EmployeeController {
         return employees.list(employees.authenticate(token));
     }
 
+    @GetMapping("/employees/{id}")
+    public Profile detail(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
+                          @PathVariable String id) {
+        return employees.detail(employees.authenticate(token), id);
+    }
+
     @PostMapping("/employees")
     @ResponseStatus(HttpStatus.CREATED)
     public Profile create(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
                           @RequestBody Credentials request) {
         return employees.create(employees.authenticate(token), request.username(), request.displayName(), request.password());
+    }
+
+    @PatchMapping("/employees/{id}")
+    public Profile update(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
+                          @PathVariable String id, @RequestBody ProfileUpdate request) {
+        return employees.update(employees.authenticate(token), id, request.username(), request.displayName());
+    }
+
+    @DeleteMapping("/employees/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void delete(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
+                       @PathVariable String id) {
+        employees.delete(employees.authenticate(token), id);
     }
 
     @PostMapping("/employees/{id}/status")
@@ -72,6 +93,9 @@ public class EmployeeController {
     }
 
     public record Credentials(String username, String password, String displayName) {
+    }
+
+    public record ProfileUpdate(String username, String displayName) {
     }
 
     public record Password(String current, String password) {

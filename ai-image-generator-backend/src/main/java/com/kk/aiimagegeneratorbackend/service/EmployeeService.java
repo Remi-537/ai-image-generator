@@ -21,7 +21,13 @@ public interface EmployeeService {
 
     List<Profile> list(Profile admin);
 
+    Profile detail(Profile admin, String id);
+
     Profile create(Profile admin, String username, String displayName, String password);
+
+    Profile update(Profile admin, String id, String username, String displayName);
+
+    void delete(Profile admin, String id);
 
     void active(Profile admin, String id, boolean active);
 

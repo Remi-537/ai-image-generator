@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 
 type Employee = { id: string; username: string; displayName: string; admin: boolean; active: boolean }
 type Session = { token: string; employee: Employee }
-type Action = 'create' | 'reset' | 'status' | 'password'
+type Action = 'create' | 'edit' | 'delete' | 'reset' | 'status' | 'password'
 
 const saved = sessionStorage.getItem('curtain-admin')
 const session = ref<Session | null>(saved ? JSON.parse(saved) as Session : null)
@@ -30,19 +30,21 @@ const visible = computed(() => {
 })
 const dialogTitle = computed(() => ({
   create: '新建员工',
+  edit: '编辑员工',
+  delete: '删除员工',
   reset: '重置员工密码',
   status: selected.value?.active ? '停用员工账号' : '启用员工账号',
   password: '修改我的密码',
 })[action.value])
 
-async function api<T>(path: string, body?: object): Promise<T> {
+async function api<T>(path: string, body?: object, method = body ? 'POST' : 'GET'): Promise<T> {
   const headers = new Headers()
   if (session.value) headers.set('Authorization', 'Bearer ' + session.value.token)
   if (body) headers.set('Content-Type', 'application/json')
   let response: Response
   try {
     response = await fetch('/api' + path, {
-      method: body ? 'POST' : 'GET',
+      method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
     })
@@ -120,8 +122,8 @@ async function logout() {
 function openDialog(kind: Action, person?: Employee) {
   action.value = kind
   selected.value = person
-  username.value = ''
-  displayName.value = ''
+  username.value = kind === 'edit' ? person?.username ?? '' : ''
+  displayName.value = kind === 'edit' ? person?.displayName ?? '' : ''
   password.value = ''
   currentPassword.value = ''
   notice.value = ''
@@ -137,6 +139,12 @@ async function submit() {
     if (action.value === 'create') {
       await api('/employees', { username: username.value, displayName: displayName.value, password: password.value })
       notice.value = '员工已创建'
+    } else if (action.value === 'edit' && person) {
+      await api('/employees/' + person.id, { username: username.value, displayName: displayName.value }, 'PATCH')
+      notice.value = '员工资料已更新'
+    } else if (action.value === 'delete' && person) {
+      await api('/employees/' + person.id, undefined, 'DELETE')
+      notice.value = '员工已删除'
     } else if (action.value === 'reset' && person) {
       await api('/employees/' + person.id + '/password', { password: password.value })
       notice.value = '密码已重置'
@@ -213,11 +221,13 @@ onMounted(() => {
                 <td>{{ person.admin ? '管理员' : '员工' }}</td>
                 <td><span class="status" :class="{ active: person.active }">{{ person.active ? '启用' : '停用' }}</span></td>
                 <td>
-                  <div v-if="!person.admin" class="actions">
+                  <div v-if="!person.admin" class="actions employee-actions">
+                    <button type="button" class="text-button" @click="openDialog('edit', person)">编辑</button>
                     <button type="button" class="text-button" @click="openDialog('reset', person)">重置密码</button>
                     <button type="button" class="text-button" :class="{ danger: person.active }" @click="openDialog('status', person)">
                       {{ person.active ? '停用' : '启用' }}
                     </button>
+                    <button type="button" class="text-button danger" @click="openDialog('delete', person)">删除</button>
                   </div>
                 </td>
               </tr>
@@ -230,21 +240,21 @@ onMounted(() => {
     <dialog ref="modal" aria-labelledby="dialog-title" @cancel="busy && $event.preventDefault()">
       <h2 id="dialog-title">{{ dialogTitle }}</h2>
       <form class="fields" @submit.prevent="submit">
-        <template v-if="action === 'create'">
+        <template v-if="action === 'create' || action === 'edit'">
           <label>姓名<input v-model="displayName" maxlength="60" required /></label>
           <label>员工账号<input v-model="username" autocomplete="off" minlength="3" maxlength="40" required /></label>
         </template>
-        <p v-if="selected">{{ selected.displayName }}（{{ selected.username }}）</p>
+        <p v-if="selected && action !== 'edit'">{{ selected.displayName }}（{{ selected.username }}）</p>
         <label v-if="action === 'password'">当前密码
           <input v-model="currentPassword" type="password" autocomplete="current-password" required />
         </label>
-        <label v-if="action !== 'status'">{{ action === 'create' ? '初始密码' : '新密码' }}
+        <label v-if="action === 'create' || action === 'reset' || action === 'password'">{{ action === 'create' ? '初始密码' : '新密码' }}
           <input v-model="password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required />
         </label>
         <p v-if="dialogError" class="error" role="alert">{{ dialogError }}</p>
         <div class="actions dialog-actions">
           <button type="button" :disabled="busy" @click="modal?.close()">取消</button>
-          <button class="primary" :disabled="busy">{{ busy ? '保存中…' : '确认' }}</button>
+          <button class="primary" :disabled="busy">{{ busy ? '提交中…' : action === 'delete' ? '删除' : '确认' }}</button>
         </div>
       </form>
     </dialog>

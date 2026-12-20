@@ -2,7 +2,7 @@
 
 Android 使用原生页面，移动端布局、控件和图标参考 DeepSeek 官方 [chat-demo v0.1.4](https://github.com/deepseek-ai/chat-demo/tree/cdf9617)。对话入口属于工具页。员工登录后，在对话侧栏查看自己的会话历史。窗帘试装的图片、生成任务和历史继续使用现有接口。
 
-本轮交付 Android 界面和后端设计。下列接口、表和上游能力属于待实施的契约。
+后端已提供下列接口。启动时通过 `DEEPSEEK_API_KEY` 配置服务密钥，`DEEPSEEK_BASE_URL` 默认指向 `https://api.deepseek.com`。现有 MySQL 初始化会创建聊天表。后端只返回应用自己的附件 ID，DeepSeek 文件 ID 保存在服务端。
 
 ## 实现前调研
 
@@ -40,9 +40,9 @@ Android 使用原生页面，移动端布局、控件和图标参考 DeepSeek �
 | `POST /api/chat/replies/{id}/stop` | 停止生成，尝试关闭上游流，保留已收到的正文 |
 | `POST /api/chat/voice/transcriptions` | 语音转文字，返回 `text`。客户端把结果填入可编辑草稿，员工确认后再发送 |
 
-SSE 事件为 `snapshot`、`delta`、`sources`、`state`。增量带递增 `revision`，客户端按版本合并。重连先取快照，再接续大于快照版本的增量。读取历史和收取事件均校验回复归属。关闭 App、退出当前页或 SSE 断线只解除订阅，服务端继续生成。
+SSE 事件为 `snapshot`、`delta`、`sources`、`state`。事件 ID 对应递增的 `revision`，`delta.text` 追加正文，其他三种事件的 `text` 替换当前正文。重连先取快照，再接续大于快照版本的增量。读取历史和收取事件均校验回复归属。关闭 App、退出当前页或 SSE 断线只解除订阅，服务端继续生成。
 
-回复状态为 `QUEUED → RUNNING → SUCCEEDED / FAILED / STOPPED / INTERRUPTED`。用 `employeeId + clientRequestId` 保证同一次发送或重新生成幂等。同一 ID 对应相同提交时返回原回复，提交内容变更时返回 409。提交时在同一短事务内写入问题、附件关系和待生成回复。每个会话同一时刻只运行一条回复。服务端按阶段保存全文和状态，重启后将遗留的运行中回复标为 `INTERRUPTED`，用户可用新请求 ID 重试。状态更新采用条件更新，主动停止后丢弃迟到事件。
+回复状态为 `QUEUED → RUNNING → SUCCEEDED / FAILED / STOPPED / INTERRUPTED`。用 `employeeId + clientRequestId` 保证同一次发送或重新生成幂等。同一 ID 对应相同提交时返回原回复，提交内容变更时返回 409。提交时在同一短事务内写入问题、附件关系和待生成回复。每个会话同一时刻只运行一条回复。服务端按阶段保存全文和状态，生成超过 6 分钟没有更新时恢复任务为 `INTERRUPTED`，用户可用新请求 ID 重试。状态更新采用条件更新，主动停止后丢弃迟到事件。
 
 ## MySQL 数据模型
 
@@ -50,11 +50,11 @@ SSE 事件为 `snapshot`、`delta`、`sources`、`state`。增量带递增 `revi
 | --- | --- |
 | `chat_conversations` | `id, employee_id, title, created_at, updated_at`。索引 `(employee_id, updated_at, id)` |
 | `chat_messages` | `id, conversation_id, employee_id, sequence, text, active_reply_id, created_at`。每个会话的 `sequence` 唯一 |
-| `chat_replies` | `id, message_id, conversation_id, employee_id, version, client_request_id, status, answer, provider_blocks, sources, revision, error_code, created_at, updated_at`。唯一键 `(employee_id, client_request_id)` 和 `(message_id, version)`。索引 `(status, created_at, id)` |
-| `chat_attachments` | `id, employee_id, original_name, media_type, size, object_key, thumbnail_key, provider_file_id, status, created_at` |
+| `chat_replies` | `id, message_id, conversation_id, employee_id, version_no, client_request_id, thinking, search_enabled, status, answer, provider_blocks, revision, error_code, created_at, updated_at`。唯一键 `(employee_id, client_request_id)` 和 `(message_id, version_no)`。索引 `(status, updated_at, id)`。来源保存在 `provider_blocks.annotations` |
+| `chat_attachments` | `id, employee_id, original_name, media_type, byte_size, thumbnail, provider_file_id, provider_expires_at, created_at`。原文件和缩略图使用员工 ID 与附件 ID 定位 |
 | `chat_message_attachments` | `message_id, attachment_id, position`。保存附件顺序 |
 
-MySQL 保存元数据，文件放在与窗帘素材分开的目录。客户端提交附件 ID，不接受自定义文件路径或第三方 URL。发送时校验附件归属和就绪状态。聊天所用图片返回缩略图和鉴权下载地址，文档只返回必要元数据。设计建议对未发送附件保留 24 小时，绑定到会话的附件随会话保留。启用前确认公司的会话保留期限和上游文件删除策略。
+MySQL 保存元数据，文件放在 `CURTAIN_STORAGE/chat`。客户端提交附件 ID，发送时校验归属和就绪状态。上传成功后返回 `READY`。图片支持 JPEG、PNG、GIF，返回缩略图和鉴权下载地址。文档支持 PDF、Word、PPT、Excel、TXT、Markdown、CSV 和 JSON。单份图片或版面解析文档最大 64 MiB，文本或表格最大 32 MiB，每条消息最多添加 8 个不同的附件。后台清理超过 24 小时且未关联消息的附件，绑定到会话的附件随会话保留。删除失去引用的附件时，服务端一并请求清理上游文件。
 
 ## DeepSeek 适配
 
@@ -62,7 +62,7 @@ MySQL 保存元数据，文件放在与窗帘素材分开的目录。客户端�
 
 - 聊天使用 `POST /chat/completions`，模型为 `deepseek-flash`，设置 `stream: true`。正文读取 `choices[].delta.content`。深度思考使用 DeepSeek 扩展字段 `thinking.type`。携带工具的多轮请求按 DeepSeek 文档回传历史 `reasoning_content`，上游所需原始字段保存在 `provider_blocks`。
 - 智能搜索在请求的 `tools` 中声明 DeepSeek 扩展 `deepseek_web_search`。从流式末尾的 `server_tool_calls` 提取实际来源，有后续提问时按官方要求原样回传对应字段。正式接入前使用公司的 API 账号验证能力、流式字段和用量。
-- 文件使用 `POST /files`。通过 `multipart/form-data` 上传，`purpose` 放在 `file` 前。图片、普通文本和表格使用 `user_data`，PDF、Word、PPT 使用 `rich_layout_recognition`。收到 DeepSeek 的 `file_id` 后，在聊天消息的 `content` 中添加 `{"type":"file","file_id":"file-api-…"}`。此链路只用 Bearer 鉴权。
+- 文件使用 `POST /files`。通过 `multipart/form-data` 上传，`purpose` 放在 `file` 前。图片、普通文本和表格使用 `user_data`，PDF、Word、PPT 使用 `rich_layout_recognition`。收到 DeepSeek 的 `file_id` 后，在聊天消息的 `content` 中添加 `{"type":"file","file_id":"file-api-…"}`。上游文件有效期为 30 天，继续引用过期文件时从本地补传。此链路只用 Bearer 鉴权。
 - ASR 使用 `POST /v1/tools/asr`。首版编码采用 16-bit PCM 单声道 WAV，示例限制为 120 秒、8 MiB。响应只用于转写草稿，录音处理完成后清理临时文件。
 
 附件超限返回 413，类型不支持返回 415。错误响应沿用 `message` 并增加机器可读 `code`。余额不足、限流、上游超时和无效附件分开映射，生成失败后的重试使用原提问和新回复版本。
@@ -80,4 +80,5 @@ MySQL 保存元数据，文件放在与窗帘素材分开的目录。客户端�
 - [视觉理解](https://api-docs.deepseek.com/zh-cn/guides/vision)
 - [Files API](https://api-docs.deepseek.com/zh-cn/guides/files_api)
 - [思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode)
+- [联网工具](https://api-docs.deepseek.com/zh-cn/guides/web_tools/#chat-completions-api)
 - [官方示例的语音接口](https://github.com/deepseek-ai/chat-demo/blob/cdf9617/src/services/api/speech.ts)

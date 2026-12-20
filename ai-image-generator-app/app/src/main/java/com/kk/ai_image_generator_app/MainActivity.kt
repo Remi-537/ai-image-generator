@@ -1,6 +1,10 @@
 package com.kk.ai_image_generator_app
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Intent
@@ -23,15 +27,13 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputFilter
 import android.text.InputType
-import android.transition.Fade
-import android.transition.TransitionManager
-import android.transition.TransitionSet
 import android.util.LruCache
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -90,11 +92,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var root: LinearLayout
+    private val pageHost by lazy { FrameLayout(this) }
     private val navigation by lazy { BottomNavigation() }
     private var session: Session? = null
     private var jobs = emptyList<Job>()
     private var screen = Screen.LOGIN
     private var renderedScreen: Screen? = null
+    private var pageSlide: AnimatorSet? = null
     private var viewerReturn: (() -> Unit)? = null
     private var detailId: String? = null
     private var compare = false
@@ -166,13 +170,10 @@ class MainActivity : AppCompatActivity() {
             isAppearanceLightStatusBars = true
             isAppearanceLightNavigationBars = true
         }
-        root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(paper)
-            addView(root, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(pageHost, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(navigation, LinearLayout.LayoutParams(-1, -2))
         }
         setContentView(layout)
@@ -216,6 +217,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        pageSlide?.cancel()
         io.shutdownNow()
         cacheWriter.shutdown()
         super.onDestroy()
@@ -518,7 +520,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             detailId = returnJobId
             compare = false
-            showDetail()
+            showDetail(returning = true)
         }
     }
 
@@ -766,10 +768,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun selected() = jobs.firstOrNull { it.id == detailId }
 
-    private fun showDetail() {
+    private fun showDetail(returning: Boolean = false) {
         val job = selected() ?: return showHistory()
         screen = Screen.DETAIL
-        header("方案详情", ::showHistory)
+        header("方案详情", ::showHistory, returning = returning)
         val (scroll, content) = column()
         val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         heading.addView(text(status(job), 23, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
@@ -815,7 +817,7 @@ class MainActivity : AppCompatActivity() {
         back?.invoke()
     }
 
-    private fun showViewer(small: String, large: String, back: () -> Unit = ::showDetail) {
+    private fun showViewer(small: String, large: String, back: () -> Unit = { showDetail() }) {
         viewerReturn = back
         screen = Screen.VIEWER
         header("查看图片", ::closeViewer)
@@ -957,8 +959,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun header(title: String, back: (() -> Unit)? = null, action: String? = null, click: (View) -> Unit = {}) {
-        clearPage()
+    private fun header(
+        title: String,
+        back: (() -> Unit)? = null,
+        action: String? = null,
+        returning: Boolean = false,
+        click: (View) -> Unit = {}
+    ) {
+        clearPage(returning)
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), 0, dp(16), 0)
@@ -973,23 +981,62 @@ class MainActivity : AppCompatActivity() {
         root.addView(separator())
     }
 
-    private fun clearPage() {
-        val animate = renderedScreen != null && renderedScreen != screen &&
-            root.isLaidOut && ValueAnimator.areAnimatorsEnabled()
+    private fun clearPage(returning: Boolean = false) {
+        if (renderedScreen == screen) {
+            root.removeAllViews()
+            return
+        }
+        val previous = renderedScreen
+        val animate = previous != null && pageHost.isLaidOut && ValueAnimator.areAnimatorsEnabled()
         val showNavigation = screen == Screen.HOME || screen == Screen.ACCOUNT
         val switchTab = showNavigation && navigation.visibility == View.VISIBLE
+        val incoming = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(paper)
+        }
+        pageSlide?.cancel()
         if (animate) {
-            TransitionManager.endTransitions(root)
-            val transition = if (switchTab) {
-                TransitionSet().setOrdering(TransitionSet.ORDERING_SEQUENTIAL)
-                    .addTransition(Fade(Fade.OUT).setDuration(60))
-                    .addTransition(Fade(Fade.IN).setDuration(100))
-            } else Fade().apply { duration = 170 }
-            TransitionManager.beginDelayedTransition(root, transition)
+            val backwards = returning || when (screen) {
+                Screen.LOGIN -> true
+                Screen.HOME -> previous != Screen.LOGIN
+                Screen.HISTORY -> previous == Screen.DETAIL
+                Screen.FORM -> previous == Screen.HISTORY || previous == Screen.VIEWER
+                Screen.DETAIL -> previous == Screen.VIEWER
+                else -> false
+            }
+            slidePage(root, incoming, backwards, if (switchTab) 230 else 270)
+        } else {
+            pageHost.removeAllViews()
+            pageHost.addView(incoming, FrameLayout.LayoutParams(-1, -1))
         }
         bottomNavigation(showNavigation, animate && switchTab)
         renderedScreen = screen
-        root.removeAllViews()
+        root = incoming
+    }
+
+    private fun slidePage(outgoing: View, incoming: View, backwards: Boolean, durationMs: Long) {
+        val fromRight = backwards == (pageHost.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+        val offset = if (fromRight) pageHost.width.toFloat() else -pageHost.width.toFloat()
+        // 把退场页移到绘制层，保留画面但避免接收触摸。
+        pageHost.overlay.add(outgoing)
+        incoming.translationX = offset
+        pageHost.addView(incoming, FrameLayout.LayoutParams(-1, -1))
+        pageSlide = AnimatorSet().apply {
+            playTogether(
+                ObjectAnimator.ofFloat(outgoing, View.TRANSLATION_X, 0f, -offset),
+                ObjectAnimator.ofFloat(incoming, View.TRANSLATION_X, offset, 0f)
+            )
+            duration = durationMs
+            interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    pageHost.overlay.remove(outgoing)
+                    incoming.translationX = 0f
+                    pageSlide = null
+                }
+            })
+        }
+        pageSlide?.start()
     }
 
     private fun loadingBar(label: String) = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -1018,6 +1065,7 @@ class MainActivity : AppCompatActivity() {
             navigationTab("我的", R.drawable.ic_nav_account, ::showAccount)
         )
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val indicatorColor = getColor(R.color.curtain_nav_indicator)
         private val ease = AccelerateDecelerateInterpolator()
         private var indicatorPosition = 0f
         private var indicatorScale = 1f
@@ -1080,8 +1128,8 @@ class MainActivity : AppCompatActivity() {
             val start = first.left + first.width / 2f
             val end = second.left + second.width / 2f
             val centerY = first.top + first.paddingTop + first.compoundDrawablesRelative[1].intrinsicHeight / 2f
-            paint.color = accentSurface
-            canvas.drawCircle(start + (end - start) * indicatorPosition, centerY, dp(18) * indicatorScale, paint)
+            paint.color = indicatorColor
+            canvas.drawCircle(start + (end - start) * indicatorPosition, centerY, dp(24) * indicatorScale, paint)
         }
     }
 
@@ -1092,12 +1140,12 @@ class MainActivity : AppCompatActivity() {
             stateListAnimator = null
             elevation = 0f
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            minHeight = dp(61)
-            setPadding(0, dp(9), 0, dp(6))
+            minHeight = dp(70)
+            setPadding(0, dp(14), 0, dp(6))
             textSize = 11f
             setTypeface(typeface, Typeface.NORMAL)
             setCompoundDrawablesRelativeWithIntrinsicBounds(null, drawable, null, null)
-            compoundDrawablePadding = dp(6)
+            compoundDrawablePadding = dp(12)
         }
 
     private fun column(): Pair<ScrollView, LinearLayout> {

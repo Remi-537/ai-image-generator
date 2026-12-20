@@ -3,6 +3,7 @@
     <color name="curtain_primary">#245CB3</color>
     <color name="curtain_primary_dark">#173E7A</color>
     <color name="curtain_accent_surface">#E7F0FF</color>
+    <color name="curtain_nav_indicator">#BED7FF</color>
     <color name="curtain_canvas">#F4F7FC</color>
     <color name="curtain_surface">#FFFFFF</color>
     <color name="curtain_line">#D7E1EF</color>

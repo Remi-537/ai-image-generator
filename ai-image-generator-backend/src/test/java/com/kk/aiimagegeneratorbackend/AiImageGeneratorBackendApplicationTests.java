@@ -109,7 +109,10 @@ class AiImageGeneratorBackendApplicationTests {
                 "ratio", "4:3", "prompt", "两层窗帘",
                 "region", Map.of("left", 0.1, "top", 0.2, "right", 0.8, "bottom", 0.9)), 202));
         String id = job.path("id").asText();
-        send("POST", "/session/logout", employee, Map.of(), 204);
+        String deletedCookie = send("POST", "/session/logout", employee, Map.of(), 204)
+                .headers().firstValue("Set-Cookie").orElseThrow();
+        assertTrue(deletedCookie.startsWith("satoken="));
+        assertTrue(deletedCookie.contains("Max-Age=0"));
         send("GET", "/jobs/" + id, employee, null, 401);
 
         String otherDevice = login("employee", "employee-start");
@@ -207,8 +210,16 @@ class AiImageGeneratorBackendApplicationTests {
     }
 
     private String login(String username, String password) throws Exception {
-        return json(send("POST", "/session", null, Map.of("username", username, "password", password), 200))
-                .path("token").asText();
+        var response = send("POST", "/session", null, Map.of("username", username, "password", password), 200);
+        assertFalse(json(response).has("token"));
+        assertTrue(json(response).has("employee"));
+        assertTrue(response.headers().firstValue("satoken").isEmpty());
+        String cookie = response.headers().firstValue("Set-Cookie").orElseThrow();
+        assertTrue(cookie.startsWith("satoken="));
+        assertTrue(cookie.contains("Path=/api"));
+        assertTrue(cookie.contains("HttpOnly"));
+        assertTrue(cookie.contains("SameSite=Strict"));
+        return cookie.split(";", 2)[0];
     }
 
     private String upload(String token) throws Exception {
@@ -240,7 +251,7 @@ class AiImageGeneratorBackendApplicationTests {
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api" + path))
                 .timeout(Duration.ofSeconds(5));
         if (token != null) {
-            request.header("Authorization", "Bearer " + token);
+            request.header("Cookie", token);
         }
         return request;
     }

@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
@@ -117,6 +119,11 @@ public class ChatEvents {
     private void finish(SseEmitter emitter) {
         subscribers.remove(emitter);
         emitter.complete();
+    }
+
+    @EventListener(ContextClosedEvent.class)
+    void closeSubscriptions() {
+        subscribers.keySet().forEach(this::finish);
     }
 
     private static class Subscription {

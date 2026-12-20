@@ -1,0 +1,34 @@
+<script setup lang="ts">
+const paths = {
+  grid: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
+  people: 'M16 20H3v-2a4 4 0 014-4h5a4 4 0 014 4z M13 7a3.5 3.5 0 11-7 0 3.5 3.5 0 017 0z M17 4a3.5 3.5 0 010 7 M21 20v-2a4 4 0 00-3-4',
+  lock: 'M7 10V8a5 5 0 0110 0v2 M5 10h14v10H5z M12 14v2',
+  logout: 'M12 4H5v16h7 M10 12h11m-4-4 4 4-4 4',
+  back: 'm9 5-5 5 5 5 M4 10h10a5 5 0 010 10h-3',
+  clock: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0z M12 7v5l3 2',
+  plus: 'M12 5v14M5 12h14',
+  close: 'm6 6 12 12M18 6 6 18',
+  replace: 'M4 8h16m-4-4 4 4-4 4m4 4H4m4-4-4 4 4 4',
+  crop: 'M8 4v12h12 M4 8h12v12',
+  panel: 'M3 5h18v14H3z M9 5v14 M5.5 9h1 M5.5 12h1',
+  refresh: 'M20 8a8 8 0 10.5 7 M20 4v5h-5',
+  copy: 'M8 8h12v12H8z M16 4H4v12',
+  check: 'm5 12 4 4L19 6',
+  attach: 'M8 13V6a3 3 0 016 0v10a2 2 0 01-4 0V8 M17 8v8a5 5 0 11-10 0v-2',
+  mic: 'M9 6a3 3 0 016 0v6a3 3 0 01-6 0z M5 11v1a7 7 0 0014 0v-1 M12 19v3',
+  search: 'M21 12a9 9 0 11-18 0 9 9 0 0118 0z M3 12h18 M12 3c4 5 4 13 0 18-4-5-4-13 0-18z',
+  think: 'M9 18h6 M10 21h4 M8.5 15a6 6 0 117 0l-.5 1H9z',
+  send: 'M12 19V5m-6 6 6-6 6 6',
+  stop: 'M8 8h8v8H8z',
+  file: 'M6 3h8l4 4v14H6z M14 3v5h4 M9 13h6 M9 17h6',
+}
+
+defineProps<{ name: keyof typeof paths }>()
+</script>
+
+<template>
+  <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+    <path :d="paths[name]" />
+  </svg>
+</template>

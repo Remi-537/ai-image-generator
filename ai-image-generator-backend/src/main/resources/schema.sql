@@ -10,13 +10,6 @@ CREATE TABLE IF NOT EXISTS employees (
     active BOOLEAN NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS employee_sessions (
-    token_hash VARCHAR(64) PRIMARY KEY,
-    employee_id VARCHAR(36) NOT NULL,
-    expires_at BIGINT NOT NULL,
-    FOREIGN KEY (employee_id) REFERENCES employees(id)
-);
-
 CREATE TABLE IF NOT EXISTS employee_deletions (
     employee_id VARCHAR(36) PRIMARY KEY,
     deleted_at BIGINT NOT NULL,

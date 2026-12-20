@@ -2,7 +2,6 @@ package com.kk.aiimagegeneratorbackend.mapper;
 
 import java.util.List;
 
-import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Select;
@@ -36,26 +35,6 @@ public interface EmployeeMapper {
             VALUES (#{id}, #{username}, #{displayName}, #{passwordHash}, #{admin}, #{active})
             """)
     void insert(Employee employee);
-
-    @Select("""
-            SELECT e.id, e.username, e.display_name AS displayName, e.password_hash AS passwordHash, e.admin, e.active
-            FROM employee_sessions s JOIN employees e ON s.employee_id = e.id
-            WHERE s.token_hash = #{tokenHash} AND s.expires_at > #{now} AND e.active = TRUE
-            AND NOT EXISTS (SELECT 1 FROM employee_deletions d WHERE d.employee_id = e.id)
-            """)
-    Employee bySession(String tokenHash, long now);
-
-    @Insert("""
-            INSERT INTO employee_sessions (token_hash, employee_id, expires_at)
-            VALUES (#{tokenHash}, #{employeeId}, #{expiresAt})
-            """)
-    void session(String tokenHash, String employeeId, long expiresAt);
-
-    @Delete("DELETE FROM employee_sessions WHERE token_hash = #{tokenHash}")
-    void logout(String tokenHash);
-
-    @Delete("DELETE FROM employee_sessions WHERE employee_id = #{id}")
-    void revokeSessions(String id);
 
     @Update("UPDATE employees SET password_hash = #{hash} WHERE id = #{id}")
     void password(String id, String hash);

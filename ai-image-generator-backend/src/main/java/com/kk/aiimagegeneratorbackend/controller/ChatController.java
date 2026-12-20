@@ -17,7 +17,6 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -51,84 +50,72 @@ public class ChatController {
     }
 
     @GetMapping("/conversations")
-    public Page<ConversationView> conversations(
-            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-            @RequestParam(required = false) String cursor, @RequestParam(defaultValue = "30") int limit) {
-        return chat.conversations(owner(token), cursor, limit);
+    public Page<ConversationView> conversations(@RequestParam(required = false) String cursor,
+                                                @RequestParam(defaultValue = "30") int limit) {
+        return chat.conversations(owner(), cursor, limit);
     }
 
     @PostMapping("/conversations")
     @ResponseStatus(HttpStatus.CREATED)
-    public ConversationView create(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                                   @RequestBody(required = false) Title request) {
-        return chat.create(owner(token), request == null ? null : request.title());
+    public ConversationView create(@RequestBody(required = false) Title request) {
+        return chat.create(owner(), request == null ? null : request.title());
     }
 
     @PatchMapping("/conversations/{id}")
-    public ConversationView rename(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                                   @PathVariable String id, @RequestBody Title request) {
-        return chat.rename(owner(token), id, request.title());
+    public ConversationView rename(@PathVariable String id, @RequestBody Title request) {
+        return chat.rename(owner(), id, request.title());
     }
 
     @DeleteMapping("/conversations/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                       @PathVariable String id) {
-        chat.delete(owner(token), id);
+    public void delete(@PathVariable String id) {
+        chat.delete(owner(), id);
     }
 
     @GetMapping("/conversations/{id}/messages")
-    public Page<MessageView> messages(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                                      @PathVariable String id, @RequestParam(required = false) String before,
+    public Page<MessageView> messages(@PathVariable String id, @RequestParam(required = false) String before,
                                       @RequestParam(defaultValue = "30") int limit) {
-        return chat.messages(owner(token), id, before, limit);
+        return chat.messages(owner(), id, before, limit);
     }
 
     @PostMapping("/conversations/{id}/messages")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public Submitted send(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                          @PathVariable String id, @RequestBody Send request) {
-        return chat.send(owner(token), id, request);
+    public Submitted send(@PathVariable String id, @RequestBody Send request) {
+        return chat.send(owner(), id, request);
     }
 
     @PostMapping("/messages/{id}/replies")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    public Submitted retry(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                           @PathVariable String id, @RequestBody Retry request) {
-        return chat.retry(owner(token), id, request);
+    public Submitted retry(@PathVariable String id, @RequestBody Retry request) {
+        return chat.retry(owner(), id, request);
     }
 
     @GetMapping(value = "/replies/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public ResponseEntity<SseEmitter> events(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                                             @PathVariable String id) {
+    public ResponseEntity<SseEmitter> events(@PathVariable String id) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering", "no")
-                .body(chat.events(owner(token), id, () -> owner(token)));
+                .body(chat.events(owner(), id, employees.sessionCheck()));
     }
 
     @PostMapping("/replies/{id}/stop")
-    public ReplyView stop(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                          @PathVariable String id) {
-        return chat.stop(owner(token), id);
+    public ReplyView stop(@PathVariable String id) {
+        return chat.stop(owner(), id);
     }
 
     @PostMapping("/attachments")
     @ResponseStatus(HttpStatus.CREATED)
-    public AttachmentView upload(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                                 @RequestParam("file") MultipartFile file) {
-        return chat.upload(owner(token), file);
+    public AttachmentView upload(@RequestParam("file") MultipartFile file) {
+        return chat.upload(owner(), file);
     }
 
     @GetMapping("/attachments/{id}")
-    public AttachmentView attachment(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                                     @PathVariable String id) {
-        return chat.attachment(owner(token), id);
+    public AttachmentView attachment(@PathVariable String id) {
+        return chat.attachment(owner(), id);
     }
 
     @GetMapping("/attachments/{id}/content")
-    public ResponseEntity<FileSystemResource> content(
-            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token, @PathVariable String id,
-            @RequestParam(defaultValue = "original") String variant) {
-        var file = chat.content(owner(token), id, variant);
+    public ResponseEntity<FileSystemResource> content(@PathVariable String id,
+                                                       @RequestParam(defaultValue = "original") String variant) {
+        var file = chat.content(owner(), id, variant);
         var response = ResponseEntity.ok().contentType(MediaType.parseMediaType(file.mediaType()))
                 .cacheControl(CacheControl.noStore()).header("X-Content-Type-Options", "nosniff");
         if (file.filename() != null) {
@@ -139,13 +126,12 @@ public class ChatController {
     }
 
     @PostMapping("/voice/transcriptions")
-    public Map<String, String> transcribe(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String token,
-                                          @RequestParam("file") MultipartFile file) {
-        owner(token);
+    public Map<String, String> transcribe(@RequestParam("file") MultipartFile file) {
+        owner();
         return chat.transcribe(file);
     }
 
-    private String owner(String token) {
-        return employees.authenticate(token).id();
+    private String owner() {
+        return employees.authenticate().id();
     }
 }

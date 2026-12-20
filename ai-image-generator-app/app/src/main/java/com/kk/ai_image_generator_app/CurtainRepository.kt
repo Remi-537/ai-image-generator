@@ -16,6 +16,7 @@ import androidx.annotation.RequiresApi
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.net.HttpCookie
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -26,13 +27,14 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class Session(val token: String, val id: String, val name: String) {
-    fun json() = JSONObject().put("token", token).put("id", id).put("name", name)
+internal data class Session(val cookie: String, val id: String, val name: String) {
+    fun json() = JSONObject().put("cookie", cookie).put("id", id).put("name", name)
 
     companion object {
-        fun read(value: JSONObject) = Session(
-            value.getString("token"), value.getString("id"), value.getString("name")
-        )
+        fun read(value: JSONObject): Session? {
+            val cookie = value.optString("cookie").takeIf { it.isNotBlank() } ?: return null
+            return Session(cookie, value.getString("id"), value.getString("name"))
+        }
     }
 }
 
@@ -79,7 +81,13 @@ internal class CurtainRepository(private val context: Context) {
         return address.isSiteLocalAddress || address.isLinkLocalAddress || uniqueLocal
     }
 
-    fun session(): Session? = preferences.getString("session", null)?.let { Session.read(JSONObject(it)) }
+    fun session(): Session? {
+        val stored = preferences.getString("session", null) ?: return null
+        return Session.read(JSONObject(stored)) ?: run {
+            saveSession(null)
+            null
+        }
+    }
 
     fun saveSession(session: Session?) {
         preferences.edit().putString("session", session?.json()?.toString()).apply()
@@ -87,9 +95,15 @@ internal class CurtainRepository(private val context: Context) {
 
     fun login(username: String, password: String): Session {
         val body = JSONObject().put("username", username).put("password", password)
-        val value = JSONObject(text("/session", null, body))
-        val profile = value.getJSONObject("employee")
-        return Session(value.getString("token"), profile.getString("id"), profile.getString("displayName"))
+        return jsonRequest("/session", null, body) { connection ->
+            val cookie = connection.headerFields.entries
+                .filter { it.key.equals("Set-Cookie", ignoreCase = true) }
+                .flatMap { header -> header.value.flatMap(HttpCookie::parse) }
+                .firstOrNull { it.name == "satoken" && it.value.isNotBlank() && !it.hasExpired() }
+                ?: throw IOException("未收到登录会话，请重新登录")
+            val profile = JSONObject(readText(connection)).getJSONObject("employee")
+            Session("${cookie.name}=${cookie.value}", profile.getString("id"), profile.getString("displayName"))
+        }
     }
 
     fun logout(session: Session) {
@@ -213,7 +227,19 @@ internal class CurtainRepository(private val context: Context) {
         }
     }
 
-    private fun text(path: String, session: Session?, body: JSONObject? = null): String {
+    private fun text(path: String, session: Session?, body: JSONObject? = null): String =
+        jsonRequest(path, session, body, ::readText)
+
+    private fun readText(connection: HttpURLConnection): String =
+        if (connection.responseCode == 204) "" else connection.inputStream.bufferedReader(Charsets.UTF_8)
+            .use { it.readText() }
+
+    private fun <T> jsonRequest(
+        path: String,
+        session: Session?,
+        body: JSONObject?,
+        read: (HttpURLConnection) -> T
+    ): T {
         return request(path, session, if (body == null) "GET" else "POST", {
             if (body != null) {
                 val bytes = body.toString().toByteArray(Charsets.UTF_8)
@@ -221,10 +247,7 @@ internal class CurtainRepository(private val context: Context) {
                 setFixedLengthStreamingMode(bytes.size)
                 outputStream.use { it.write(bytes) }
             }
-        }) { connection ->
-            if (connection.responseCode == 204) "" else connection.inputStream.bufferedReader(Charsets.UTF_8)
-                .use { it.readText() }
-        }
+        }, read)
     }
 
     private fun <T> request(
@@ -242,7 +265,7 @@ internal class CurtainRepository(private val context: Context) {
             connection.instanceFollowRedirects = false
             connection.doOutput = method == "POST"
             connection.useCaches = false
-            if (session != null) connection.setRequestProperty("Authorization", "Bearer " + session.token)
+            if (session != null) connection.setRequestProperty("Cookie", session.cookie)
             connection.prepare()
             val status = connection.responseCode
             if (status !in 200..299) {

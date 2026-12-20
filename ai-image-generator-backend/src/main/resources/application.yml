@@ -15,6 +15,24 @@ spring:
       max-file-size: 64MB
       max-request-size: 65MB
 
+sa-token:
+  token-name: satoken
+  token-style: uuid
+  timeout: 2592000
+  is-concurrent: true
+  is-share: false
+  is-read-cookie: true
+  is-read-header: false
+  is-read-body: false
+  is-write-header: false
+  is-print: false
+  is-log: false
+  cookie:
+    path: /api
+    http-only: true
+    same-site: Strict
+    secure: ${CURTAIN_COOKIE_SECURE:false}
+
 chat:
   deepseek-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
   deepseek-key: ${DEEPSEEK_API_KEY:}

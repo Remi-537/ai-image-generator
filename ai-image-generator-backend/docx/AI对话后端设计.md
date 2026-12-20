@@ -22,7 +22,7 @@ Android 使用原生页面，移动端布局、控件和图标参考 DeepSeek �
 
 ## REST 与流式响应
 
-所有操作都使用现有 Bearer 员工令牌。列表按 `updatedAt`、`id` 倒序做游标分页。路径中的 ID 均由本服务生成。
+应用接口使用 Sa-Token 的员工登录 Cookie。浏览器同源请求、Android 请求及 SSE 建连均使用 `satoken`。后台发送流式更新前验证建立该连接的会话。列表按 `updatedAt`、`id` 倒序做游标分页。路径中的 ID 均由本服务生成。
 
 | 方法和路径 | 契约 |
 | --- | --- |

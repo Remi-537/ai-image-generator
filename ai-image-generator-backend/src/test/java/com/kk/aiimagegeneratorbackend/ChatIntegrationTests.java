@@ -44,6 +44,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
@@ -100,7 +101,22 @@ class ChatIntegrationTests {
         String admin = login("chat-admin", "chat-admin-password");
         String employeeId = json("POST", "/employees", admin, Map.of("username", "chat-employee",
                 "displayName", "店员", "password", "employee-password"), 201).path("id").asText();
+        String firstDevice = login("chat-employee", "employee-password");
+        String otherLogin = login("chat-employee", "employee-password");
+        assertFalse(firstDevice.equals(otherLogin));
+        String employeePath = "/employees/" + employeeId;
+        json("GET", "/session", firstDevice, null, 200);
+        json("GET", "/session", otherLogin, null, 200);
+        json("POST", employeePath + "/kickout", firstDevice, null, 403);
+        json("POST", employeePath + "/kickout", admin, null, 204);
+        json("GET", "/session", firstDevice, null, 401);
+        json("GET", "/session", otherLogin, null, 401);
         String employee = login("chat-employee", "employee-password");
+        json("GET", "/session", employee, null, 200);
+        String token = employee.substring("satoken=".length());
+        exchange(request("/session", null).header("Authorization", "Bearer " + token).GET().build(), 401);
+        exchange(request("/session", null).header("satoken", token).GET().build(), 401);
+        json("GET", "/session?satoken=" + token, null, null, 401);
         String chat = json("POST", "/chat/conversations", employee, Map.of(), 201).path("id").asText();
         String strangerChat = json("POST", "/chat/conversations", admin, Map.of(), 201).path("id").asText();
         json("GET", "/chat/conversations/" + chat + "/messages", admin, null, 404);
@@ -140,10 +156,6 @@ class ChatIntegrationTests {
         assertEquals(reply, json("POST", messages, employee, first, 202).path("replyId").asText());
         json("POST", messages, employee, Map.of("clientRequestId", "message-one", "text", "不同的内容"), 409);
         json("GET", "/chat/replies/" + reply + "/events", admin, null, 404);
-        try (var events = client.send(request("/chat/replies/" + reply + "/events", employee).GET().build(),
-                HttpResponse.BodyHandlers.ofLines()).body()) {
-            assertTrue(events.limit(4).anyMatch(line -> line.equals("event:snapshot")));
-        }
         JsonNode completed = awaitReply(messages, employee, "SUCCEEDED");
         assertEquals("可以选暖白纱。", completed.path("text").asText());
         assertEquals("https://example.com/curtains", completed.path("sources").path(0).path("url").asText());
@@ -159,6 +171,7 @@ class ChatIntegrationTests {
         String secondDevice = login("chat-employee", "employee-password");
         String replay = new String(exchange(request("/chat/replies/" + reply + "/events", secondDevice)
                 .GET().build(), 200).body(), StandardCharsets.UTF_8);
+        assertTrue(replay.contains("event:snapshot"));
         assertTrue(replay.contains("可以选暖白纱。"));
         json("POST", "/chat/messages/" + message + "/replies", secondDevice, Map.of("clientRequestId", "regenerate"), 202);
         awaitReply(messages, secondDevice, "SUCCEEDED");
@@ -171,9 +184,17 @@ class ChatIntegrationTests {
         JsonNode partial = awaitReply(messages, secondDevice, "RUNNING", "保留这段");
         assertEquals("保留这段", partial.path("text").asText());
         json("POST", messages, secondDevice, Map.of("clientRequestId", "queue-conflict", "text", "并发提交"), 409);
-        JsonNode stopped = json("POST", "/chat/replies/" + ongoing.path("replyId").asText() + "/stop", secondDevice, null, 200);
-        assertEquals("STOPPED", stopped.path("status").asText());
-        assertEquals("保留这段", stopped.path("text").asText());
+        String ongoingPath = "/chat/replies/" + ongoing.path("replyId").asText();
+        var stream = client.send(request(ongoingPath + "/events", secondDevice).GET().build(),
+                HttpResponse.BodyHandlers.ofLines());
+        assertEquals(200, stream.statusCode());
+        try (var lines = stream.body()) {
+            JsonNode stopped = json("POST", ongoingPath + "/stop", secondDevice, null, 200);
+            assertEquals("STOPPED", stopped.path("status").asText());
+            assertEquals("保留这段", stopped.path("text").asText());
+            List<String> events = assertTimeoutPreemptively(Duration.ofSeconds(5), lines::toList);
+            assertTrue(events.stream().anyMatch(line -> line.startsWith("data:") && line.contains("\"status\":\"STOPPED\"")));
+        }
         RELEASE_STOP.countDown();
         var context = LAST_CHAT.get().path("messages");
         assertEquals("需要选择透光材质", context.path(1).path("reasoning_content").asText());
@@ -185,7 +206,6 @@ class ChatIntegrationTests {
         json("GET", "/chat/attachments/" + pictureId, secondDevice, null, 404);
         json("GET", "/chat/conversations/" + strangerChat + "/messages", admin, null, 200);
 
-        String employeePath = "/employees/" + employeeId;
         String kept = json("POST", "/chat/conversations", secondDevice, Map.of("title", "保留的工作记录"), 201)
                 .path("id").asText();
         assertEquals("店员", json("GET", employeePath, admin, null, 200).path("displayName").asText());
@@ -225,8 +245,10 @@ class ChatIntegrationTests {
     }
 
     private String login(String username, String password) throws Exception {
-        return json("POST", "/session", null, Map.of("username", username, "password", password), 200)
-                .path("token").asText();
+        var response = exchange(request("/session", null).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(
+                        Map.of("username", username, "password", password)))).build(), 200);
+        return response.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
     }
 
     private JsonNode upload(String path, String token, String filename, String type, byte[] bytes, int expected)
@@ -251,7 +273,7 @@ class ChatIntegrationTests {
     private HttpRequest.Builder request(String path, String token) {
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api" + path))
                 .timeout(Duration.ofSeconds(12));
-        if (token != null) request.header("Authorization", "Bearer " + token);
+        if (token != null) request.header("Cookie", token);
         return request;
     }
 

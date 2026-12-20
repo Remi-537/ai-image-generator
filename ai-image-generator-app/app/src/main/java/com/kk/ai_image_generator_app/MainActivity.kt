@@ -957,11 +957,11 @@ class MainActivity : AppCompatActivity() {
     private fun <T> authenticated(action: (Session) -> T, success: (T) -> Unit, failure: (String) -> Unit = ::notify) {
         val account = session ?: return
         work({ action(account) }, {
-            if (session?.token == account.token) success(it)
+            if (session?.cookie == account.cookie) success(it)
         }, {
-            if (session?.token == account.token) failure(it)
+            if (session?.cookie == account.cookie) failure(it)
         }, { error ->
-            if (error is ApiFailure && error.status == 401 && session?.token == account.token) {
+            if (error is ApiFailure && error.status == 401 && session?.cookie == account.cookie) {
                 leave()
                 showLogin("登录已失效，请重新登录")
                 true

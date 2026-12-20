@@ -2,13 +2,11 @@ package com.kk.aiimagegeneratorbackend.service.impl;
 
 import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.time.Duration;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+
+import cn.dev33.satoken.stp.StpUtil;
 
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -27,6 +25,7 @@ public class EmployeeServiceImpl implements EmployeeService {
 
     private final EmployeeMapper mapper;
     private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder(12);
+
     public EmployeeServiceImpl(EmployeeMapper mapper) {
         this.mapper = mapper;
     }
@@ -49,24 +48,33 @@ public class EmployeeServiceImpl implements EmployeeService {
         if (employee == null || !employee.active() || !encoder.matches(password, employee.passwordHash())) {
             throw unauthorized("账号或密码不正确，或账号已停用");
         }
-        long now = System.currentTimeMillis();
-        String token = UUID.randomUUID() + "." + UUID.randomUUID();
-        mapper.session(hash(token), employee.id(), now + Duration.ofDays(30).toMillis());
-        return new Login(token, employee.profile());
+        StpUtil.login(employee.id());
+        return new Login(employee.profile());
     }
 
     @Override
-    public Profile authenticate(String authorization) {
-        Employee employee = mapper.bySession(tokenHash(authorization), System.currentTimeMillis());
-        if (employee == null) {
+    public Profile authenticate() {
+        return requireActiveEmployee(StpUtil.getLoginIdDefaultNull());
+    }
+
+    @Override
+    public Runnable sessionCheck() {
+        // 流式回复在后台线程发送，需要在请求线程内取得当前会话凭证。
+        String token = StpUtil.getTokenValue();
+        return () -> requireActiveEmployee(StpUtil.getStpLogic().getLoginIdByToken(token));
+    }
+
+    private Profile requireActiveEmployee(Object loginId) {
+        Employee employee = loginId == null ? null : mapper.find(loginId.toString());
+        if (employee == null || !employee.active()) {
             throw unauthorized("请重新登录");
         }
         return employee.profile();
     }
 
     @Override
-    public void logout(String authorization) {
-        mapper.logout(tokenHash(authorization));
+    public void logout() {
+        StpUtil.logout();
     }
 
     @Override
@@ -122,7 +130,14 @@ public class EmployeeServiceImpl implements EmployeeService {
         Employee employee = managedEmployee(id);
         mapper.active(employee.id(), false);
         mapper.markDeleted(employee.id(), System.currentTimeMillis());
-        mapper.revokeSessions(employee.id());
+        StpUtil.kickout(employee.id());
+    }
+
+    @Override
+    @Transactional
+    public void kickout(Profile admin, String id) {
+        requireAdmin(admin);
+        StpUtil.kickout(managedEmployee(id).id());
     }
 
     @Override
@@ -132,7 +147,7 @@ public class EmployeeServiceImpl implements EmployeeService {
         Employee employee = managedEmployee(id);
         mapper.active(employee.id(), active);
         if (!active) {
-            mapper.revokeSessions(employee.id());
+            StpUtil.kickout(employee.id());
         }
     }
 
@@ -163,7 +178,7 @@ public class EmployeeServiceImpl implements EmployeeService {
 
     private void updatePassword(String id, String password) {
         mapper.password(id, encode(password));
-        mapper.revokeSessions(id);
+        StpUtil.kickout(id);
     }
 
     private String encode(CharSequence password) {
@@ -192,22 +207,6 @@ public class EmployeeServiceImpl implements EmployeeService {
     private void requireAdmin(Profile employee) {
         if (!employee.admin()) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "仅管理员可以管理员工账号");
-        }
-    }
-
-    private String tokenHash(String authorization) {
-        if (authorization == null || !authorization.matches("Bearer [0-9a-f-]{36}\\.[0-9a-f-]{36}")) {
-            throw unauthorized("请先登录");
-        }
-        return hash(authorization.substring(7));
-    }
-
-    private String hash(String token) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                    .digest(token.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException("无法计算会话摘要", exception);
         }
     }
 

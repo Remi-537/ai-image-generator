@@ -25,6 +25,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.text.InputFilter
 import android.text.InputType
 import android.util.LruCache
@@ -42,7 +43,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -108,6 +109,7 @@ class MainActivity : AppCompatActivity() {
     private var historyList: ListView? = null
     private var historyReturn: Pair<Draft, Int>? = null
     private var formScroll: ScrollView? = null
+    private var chat: ChatScreen? = null
     private var onNetworkPermission: ((Boolean) -> Unit)? = null
 
     private val localNetworkPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -153,6 +155,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val chatAttachments = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
+        if (screen != Screen.CHAT) return@registerForActivityResult
+        val names = files.filterNotNull().map { uri ->
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                ?: uri.lastPathSegment.orEmpty().substringAfterLast('/').ifBlank { "附件" }
+        }
+        chat?.addAttachments(names)
+    }
+
     private val heartbeat = object : Runnable {
         override fun run() {
             if ((screen == Screen.HISTORY || screen == Screen.DETAIL) && jobs.any { it.pending }) refresh()
@@ -187,6 +199,7 @@ class MainActivity : AppCompatActivity() {
                     Screen.DETAIL -> showHistory()
                     Screen.HISTORY -> backFromHistory()
                     Screen.FORM -> backFromForm()
+                    Screen.CHAT -> if (chat?.closeHistory() != true) showHome()
                     Screen.ACCOUNT -> showHome()
                     else -> finish()
                 }
@@ -297,14 +310,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun showHome() {
         screen = Screen.HOME
+        chat = null
         historyReturn = null
         header("帘景")
+        root.setBackgroundColor(surface)
         val (scroll, content) = column()
-        val placement = flatRow("窗帘效果生成") { openForm(null) }
-        placement.textSize = 19f
-        content.addView(placement, LinearLayout.LayoutParams(-1, dp(60)).apply { topMargin = dp(4) })
-        content.addView(separator())
+        val tools = LinearLayout(this)
+        tools.addView(toolButton("窗帘试装台", R.drawable.ic_tool_curtain) { openForm(null) },
+            LinearLayout.LayoutParams(0, dp(58), 1f).apply { marginEnd = dp(10) })
+        tools.addView(toolButton("AI 对话", R.drawable.ic_tool_chat, ::showChat),
+            LinearLayout.LayoutParams(0, dp(58), 1f))
+        content.addView(tools, spaced(0, 10))
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    private fun showChat() {
+        screen = Screen.CHAT
+        clearPage()
+        root.setBackgroundColor(surface)
+        val page = ChatScreen(this, ::showHome) { chatAttachments.launch(arrayOf("*/*")) }
+        chat = page
+        root.addView(page, LinearLayout.LayoutParams(-1, -1))
     }
 
     private fun openHistory() {
@@ -454,18 +480,49 @@ class MainActivity : AppCompatActivity() {
     private fun showAccount() {
         val account = session ?: return
         screen = Screen.ACCOUNT
-        header("我的")
+        clearPage()
         val (scroll, content) = column()
-        content.addView(text(account.name, 25, ink, true), spaced(20, 18))
-        content.addView(flatRow("修改密码") { changePassword() })
-        content.addView(separator())
-        content.addView(flatRow("退出登录") {
+        val name = text(account.name, 26, ink, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(10), 0, dp(10), 0)
+        }
+        content.addView(name, spaced(22, 20))
+        val settings = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(surface)
+                cornerRadius = dp(16).toFloat()
+            }
+            clipToOutline = true
+        }
+        settings.addView(accountAction("修改密码", R.drawable.ic_account_lock, true, ::changePassword),
+            LinearLayout.LayoutParams(-1, dp(56)))
+        settings.addView(accountAction("退出登录", R.drawable.ic_account_exit) {
             leave()
             work({ repo.logout(account) }, {}, {})
-        })
-        content.addView(separator())
+        }, LinearLayout.LayoutParams(-1, dp(56)))
+        content.addView(settings, LinearLayout.LayoutParams(-1, -2))
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
     }
+
+    private fun accountAction(label: String, icon: Int, arrow: Boolean = false, action: () -> Unit) =
+        LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(12), 0)
+            background = RippleDrawable(blueRipple, ColorDrawable(surface), null)
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(icon)
+                setColorFilter(primary)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(dp(20), dp(20)))
+            addView(text(label, 15, ink), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(14) })
+            if (arrow) addView(text("›", 22, muted).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            })
+            contentDescription = label
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            setOnClickListener { action() }
+        }
 
     private fun changePassword() {
         val content = LinearLayout(this).apply {
@@ -523,7 +580,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderForm(offset: Int = formScroll?.takeIf { it.isAttachedToWindow }?.scrollY ?: 0) {
         val isPlacement = draft.returnJobId == null
-        val title = if (isPlacement) "窗帘效果生成" else if (draft.parent == null) "修改后重试" else "继续修改"
+        val title = if (isPlacement) "窗帘试装台" else if (draft.parent == null) "修改后重试" else "继续修改"
         header(title, ::backFromForm, action = if (isPlacement) "历史记录" else null, click = { openHistory() })
         val (scroll, content) = column()
         val base = scenePath()
@@ -1150,17 +1207,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun choice(choices: Map<String, String>, current: String, label: String, onPick: (String) -> Unit): Button {
+        var selected = current
         return button(choices.getValue(current) + "  ▾") { anchor ->
-            PopupMenu(this, anchor).apply {
-                for ((value, title) in choices) {
-                    menu.add(title).setOnMenuItemClickListener {
-                        onPick(value)
+            val list = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+            }
+            val popup = PopupWindow(list, anchor.width, -2, true).apply {
+                setBackgroundDrawable(outlined(surface, 12))
+                elevation = dp(8).toFloat()
+                isOutsideTouchable = true
+            }
+            for ((value, title) in choices) {
+                list.addView(text(title, 13, if (value == selected) primary else ink, value == selected).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(7), 0, dp(4), 0)
+                    background = RippleDrawable(blueRipple,
+                        outlined(if (value == selected) accentSurface else surface, 8, Color.TRANSPARENT), null)
+                    isSelected = value == selected
+                    setOnClickListener {
+                        popup.dismiss()
+                        selected = value
                         (anchor as Button).text = title + "  ▾"
                         anchor.contentDescription = label + "，" + title
-                        true
+                        onPick(value)
                     }
-                }
-            }.show()
+                }, LinearLayout.LayoutParams(-1, dp(42)))
+            }
+            popup.showAsDropDown(anchor, 0, dp(4))
         }.apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             contentDescription = label + "，" + choices.getValue(current)
@@ -1217,10 +1291,21 @@ class MainActivity : AppCompatActivity() {
         setOnClickListener(action)
     }
 
-    private fun flatRow(label: String, action: (View) -> Unit) = button(label, action = action).apply {
-        gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        setPadding(dp(16), 0, dp(16), 0)
-        minHeight = dp(52)
+    private fun toolButton(label: String, icon: Int, action: () -> Unit) = LinearLayout(this).apply {
+        gravity = Gravity.CENTER
+        setPadding(dp(10), 0, dp(10), 0)
+        background = RippleDrawable(blueRipple, outlined(surface, 8), null)
+        addView(ImageView(this@MainActivity).apply {
+            setImageResource(icon)
+            setColorFilter(primary)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(6) })
+        addView(text(label, 14, ink, true).apply {
+            gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(-2, -2))
+        contentDescription = label
+        setOnClickListener { action() }
     }
 
     private fun separator() = View(this).apply {
@@ -1247,7 +1332,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int) = (resources.displayMetrics.density * value + 0.5f).toInt()
 
-    private enum class Screen { LOGIN, HOME, ACCOUNT, HISTORY, FORM, DETAIL, VIEWER }
+    private enum class Screen { LOGIN, HOME, ACCOUNT, CHAT, HISTORY, FORM, DETAIL, VIEWER }
 
     private enum class Slot { SCENE, FABRIC, SHEER }
 

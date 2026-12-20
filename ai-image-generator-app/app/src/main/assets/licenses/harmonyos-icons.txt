@@ -1,0 +1,5 @@
+华为开发者联盟 HarmonyOS 主题图标库 https://developer.huawei.com/consumer/cn/design/harmonyos-icon/
+ic_public_picture
+ic_public_community_messages
+ic_public_lock
+ic_public_quit

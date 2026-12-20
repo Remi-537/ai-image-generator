@@ -45,7 +45,7 @@ import com.kk.aiimagegeneratorbackend.service.ImageJobService;
 public class ImageJobServiceImpl implements ImageJobService {
 
     private static final int WORKERS = 3;
-    private static final long POLL_INTERVAL = 5_000;
+    private static final String MODEL = "qwen";
     private static final long RETRY_INTERVAL = 30_000;
     private static final long MAX_AGE = Duration.ofHours(23).toMillis();
     private static final Set<String> RATIOS = Set.of("original", "original-h", "original-v", "1:1", "4:3", "3:4", "16:9", "9:16");
@@ -80,8 +80,8 @@ public class ImageJobServiceImpl implements ImageJobService {
 
     @EventListener(ApplicationReadyEvent.class)
     public void recover() {
-        // 仅恢复已保存服务商编号的任务，避免重启时重复付费提交。
-        mapper.interruptSubmissions("服务在提交时重启，无法确认本次生成，请重新提交");
+        // 未提交和已取得图片地址的任务可继续处理，已送出的请求不自动重发。
+        mapper.interruptSubmissions("上次生成未完成且无法继续追踪，请使用千问重试");
         ready = true;
     }
 
@@ -165,17 +165,15 @@ public class ImageJobServiceImpl implements ImageJobService {
         if (region != null && !region.valid()) {
             throw bad("请重新框选目标窗户");
         }
-        String preference = request.model() == null ? "qwen" : request.model();
-        String model = switch (preference) {
-            case "wan", "qwen" -> preference;
-            case "auto" -> region == null && parentId != null ? "qwen" : "wan";
-            default -> throw bad("所选模型不受支持");
-        };
+        String preference = request.model();
+        if (preference != null && !MODEL.equals(preference) && !"auto".equals(preference)) {
+            throw bad("当前仅支持千问模型，请更新应用或重新选择模型");
+        }
         long now = now();
         ImageJob job = new ImageJob(UUID.randomUUID().toString(), employeeId, parentId, sceneId, request.fabricId(),
-                request.sheerId(), model, ratio, resolution, prompt,
+                request.sheerId(), MODEL, ratio, resolution, prompt,
                 region == null ? null : json.writeValueAsString(region),
-                "QUEUED", null, null, null, now, now);
+                "QUEUED", null, null, now, now);
         mapper.insert(job);
         return view(job);
     }
@@ -209,7 +207,6 @@ public class ImageJobServiceImpl implements ImageJobService {
             }
             switch (job.status()) {
                 case "QUEUED" -> submit(job);
-                case "RUNNING" -> poll(job);
                 case "SAVING" -> save(job);
                 default -> throw new IllegalStateException("生成任务状态无效");
             }
@@ -227,30 +224,17 @@ public class ImageJobServiceImpl implements ImageJobService {
     }
 
     private void submit(ImageJob job) throws IOException {
-        if (mapper.claim(job.id()) == 0) {
+        if (mapper.claim(job.id(), MODEL) == 0) {
             return;
         }
-        log.info("提交图片任务 {}，模型 {}", job.id(), job.model());
+        log.info("提交图片任务 {}，模型 {}", job.id(), MODEL);
         List<ImageFile> images = new ArrayList<>();
         images.add(job.parentId() == null ? files.upload(job.employeeId(), job.sceneId())
                 : files.result(job.employeeId(), job.parentId(), "preview"));
         Region region = region(job);
         String prompt = prompt(job, images, region);
         String size = dimensions(job.ratio(), job.resolution(), files.size(images.get(0)));
-        if (job.model().equals("wan")) {
-            mapper.running(job.id(), provider.submitWan(images, region, prompt, size), now() + POLL_INTERVAL);
-        } else {
-            mapper.saving(job.id(), provider.generateQwen(images, prompt, size), now());
-        }
-    }
-
-    private void poll(ImageJob job) throws IOException {
-        String url = provider.queryWan(job.remoteId());
-        if (url == null) {
-            mapper.postpone(job.id(), now() + POLL_INTERVAL);
-        } else {
-            mapper.saving(job.id(), url, now());
-        }
+        mapper.saving(job.id(), provider.generateQwen(images, prompt, size), now());
     }
 
     private void save(ImageJob job) throws IOException {
@@ -289,7 +273,7 @@ public class ImageJobServiceImpl implements ImageJobService {
         } else {
             text.append("必须同时生成布帘和纱帘。布帘朝室内，纱帘靠窗，按开合状态体现两层的遮挡关系。\n");
         }
-        if (job.parentId() != null && job.model().equals("qwen")) {
+        if (job.parentId() != null) {
             images.add(files.upload(job.employeeId(), job.sceneId()));
             text.append("图").append(images.size()).append("是原始现场照片，用于核对窗框、房间布局和原有光源。\n");
         }

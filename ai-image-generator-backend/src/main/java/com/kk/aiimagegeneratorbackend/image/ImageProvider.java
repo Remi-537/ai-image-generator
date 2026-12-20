@@ -9,7 +9,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -20,14 +19,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import com.kk.aiimagegeneratorbackend.image.ImageFiles.ImageFile;
-import com.kk.aiimagegeneratorbackend.image.ImageFiles.Size;
-import com.kk.aiimagegeneratorbackend.model.ImageJob.Region;
 
 @Component
 public class ImageProvider {
 
-    private static final String SYNC = "/api/v1/services/aigc/multimodal-generation/generation";
-    private static final String ASYNC = "/api/v1/services/aigc/image-generation/generation";
+    private static final String GENERATION_PATH = "/api/v1/services/aigc/multimodal-generation/generation";
     private static final int MAX_RESULT_BYTES = 30 * 1024 * 1024;
 
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
@@ -48,29 +44,15 @@ public class ImageProvider {
         return !key.isBlank();
     }
 
-    public String submitWan(List<ImageFile> images, Region region, String prompt, String size) throws IOException {
-        JsonNode response = send(request(ASYNC).header("X-DashScope-Async", "enable")
-                .POST(body("wan2.7-image-pro", images, region, prompt, size, true)).build());
-        String task = response.path("output").path("task_id").asText();
-        if (!task.matches("[A-Za-z0-9_-]{1,128}")) {
-            throw new Refused("万相未返回可查询的任务编号");
-        }
-        return task;
-    }
-
     public String generateQwen(List<ImageFile> images, String prompt, String size) throws IOException {
-        JsonNode response = send(request(SYNC).POST(body("qwen-image-2.1-pro", images, null, prompt, size, false)).build());
+        HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint + GENERATION_PATH))
+                .timeout(Duration.ofMinutes(4))
+                .header("Authorization", "Bearer " + key)
+                .header("Content-Type", "application/json")
+                .POST(body(images, prompt, size))
+                .build();
+        JsonNode response = send(request);
         return result(response.path("output"));
-    }
-
-    public String queryWan(String id) throws IOException {
-        JsonNode output = send(request("/api/v1/tasks/" + id).GET().build()).path("output");
-        return switch (output.path("task_status").asText()) {
-            case "PENDING", "RUNNING" -> null;
-            case "SUCCEEDED" -> result(output);
-            case "FAILED", "CANCELED", "UNKNOWN" -> throw new Refused("万相未能完成本次生成");
-            default -> throw new IOException("万相任务状态无法识别");
-        };
     }
 
     public byte[] download(String url) throws IOException {
@@ -108,37 +90,16 @@ public class ImageProvider {
         }
     }
 
-    private HttpRequest.Builder request(String path) {
-        return HttpRequest.newBuilder(URI.create(endpoint + path)).timeout(Duration.ofMinutes(4))
-                .header("Authorization", "Bearer " + key).header("Content-Type", "application/json");
-    }
-
-    private HttpRequest.BodyPublisher body(String model, List<ImageFile> images, Region region, String prompt,
-                                           String size, boolean wan) throws IOException {
+    private HttpRequest.BodyPublisher body(List<ImageFile> images, String prompt, String size) throws IOException {
         List<Map<String, String>> content = new ArrayList<>();
         for (ImageFile image : images) {
             content.add(Map.of("image", files.inline(image)));
         }
         content.add(Map.of("text", prompt));
-        Map<String, Object> parameters = new LinkedHashMap<>(Map.of("size", size, "n", 1, "watermark", false));
-        if (!wan) {
-            parameters.put("prompt_extend", false);
-        }
-        if (region != null) {
-            Size base = files.size(images.get(0));
-            List<List<List<Integer>>> boxes = new ArrayList<>();
-            boxes.add(List.of(List.of(
-                    (int) Math.floor(region.left() * base.width()), (int) Math.floor(region.top() * base.height()),
-                    Math.min(base.width() - 1, (int) Math.ceil(region.right() * base.width())),
-                    Math.min(base.height() - 1, (int) Math.ceil(region.bottom() * base.height())))));
-            for (int index = 1; index < images.size(); index++) {
-                boxes.add(List.of());
-            }
-            parameters.put("bbox_list", boxes);
-        }
         return HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(Map.of(
-                "model", model, "input", Map.of("messages", List.of(Map.of("role", "user", "content", content))),
-                "parameters", parameters)));
+                "model", "qwen-image-2.1-pro",
+                "input", Map.of("messages", List.of(Map.of("role", "user", "content", content))),
+                "parameters", Map.of("size", size, "n", 1, "watermark", false, "prompt_extend", false))));
     }
 
     private JsonNode send(HttpRequest request) throws IOException {
@@ -170,11 +131,6 @@ public class ImageProvider {
                 if (content.hasNonNull("image")) {
                     return content.path("image").asText();
                 }
-            }
-        }
-        for (JsonNode result : output.path("results")) {
-            if (result.hasNonNull("url")) {
-                return result.path("url").asText();
             }
         }
         throw new Refused("图片服务未返回有效的效果图");

@@ -65,8 +65,6 @@ import java.util.concurrent.Executors
 
 import org.json.JSONObject
 
-private const val DEFAULT_MODEL = "qwen"
-
 class MainActivity : AppCompatActivity() {
     private val ink by lazy { getColor(R.color.curtain_ink) }
     private val muted by lazy { getColor(R.color.curtain_muted) }
@@ -82,7 +80,6 @@ class MainActivity : AppCompatActivity() {
     private val ratioFamilies = listOf("original", "1:1", "4:3", "16:9")
     private val resolutions = linkedMapOf("1K" to "1K", "2K" to "2K")
     private val directions = linkedMapOf("source" to "跟随照片", "landscape" to "横屏", "portrait" to "竖屏")
-    private val models = linkedMapOf("qwen" to "千问", "wan" to "万相", "auto" to "自动")
     private val repo by lazy { CurtainRepository(applicationContext) }
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newFixedThreadPool(4)
@@ -506,7 +503,7 @@ class MainActivity : AppCompatActivity() {
             fabric = source?.fabricId, sheer = source?.sheerId,
             ratio = OutputSize.ratioFamily(source?.ratio ?: "original"),
             direction = OutputSize.direction(source?.ratio ?: "original"),
-            resolution = OutputSize.resolutionTier(source?.resolution), model = retry?.model ?: DEFAULT_MODEL,
+            resolution = OutputSize.resolutionTier(source?.resolution),
             prompt = source?.prompt.orEmpty(), region = retry?.region)
         screen = Screen.FORM
         formScroll = null
@@ -553,15 +550,6 @@ class MainActivity : AppCompatActivity() {
         description.setText(draft.prompt)
         description.doAfterTextChanged { draft.prompt = it?.toString().orEmpty() }
         content.addView(description, spaced(9))
-        content.addView(button(if (draft.advanced) "高级设置  ▴" else "高级设置  ▾") {
-            draft.advanced = !draft.advanced
-            renderForm()
-            if (draft.advanced) formScroll?.post { formScroll?.fullScroll(View.FOCUS_DOWN) }
-        }, spaced(7))
-        if (draft.advanced) {
-            content.addView(text("生成模型", 15, ink, true), spaced(7))
-            content.addView(choice(models, draft.model, "生成模型") { draft.model = it }, spaced(9))
-        }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         formScroll = scroll
         if (offset > 0) scroll.post { scroll.scrollTo(0, offset) }
@@ -741,7 +729,7 @@ class MainActivity : AppCompatActivity() {
             .put("fabricId", target.fabric).put("sheerId", target.sheer)
             .put("ratio", OutputSize.outputRatio(target.ratio, target.direction))
             .put("resolution", target.resolution)
-            .put("model", target.model).put("prompt", target.prompt).put("region", target.region?.json())
+            .put("prompt", target.prompt).put("region", target.region?.json())
         authenticated({ repo.submit(it, body) }, { job ->
             target.submitting = false
             merge(listOf(job))
@@ -775,7 +763,7 @@ class MainActivity : AppCompatActivity() {
         val (scroll, content) = column()
         val heading = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         heading.addView(text(status(job), 23, ink, true), LinearLayout.LayoutParams(0, -2, 1f))
-        heading.addView(text(models[job.model] ?: job.model, 14, muted))
+        heading.addView(text(if (job.model == "qwen") "千问" else "旧模型", 14, muted))
         content.addView(heading, spaced(8, 9))
         if (job.pending) content.addView(loadingBar(status(job)), spaced(10))
         val ratioLabel = ratios[job.ratio] ?: ratios.getValue("original")
@@ -1269,12 +1257,10 @@ class MainActivity : AppCompatActivity() {
         var scene: String? = null,
         var fabric: String? = null,
         var sheer: String? = null,
-        var model: String = DEFAULT_MODEL,
         var ratio: String = "original",
         var direction: String = "source",
         var resolution: String = "1K",
         var prompt: String = "",
-        var advanced: Boolean = false,
         var region: Region? = null,
         var uploading: Slot? = null,
         var submitting: Boolean = false

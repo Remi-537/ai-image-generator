@@ -29,7 +29,6 @@ CREATE TABLE IF NOT EXISTS image_jobs (
     prompt VARCHAR(600) NOT NULL,
     region VARCHAR(100),
     status VARCHAR(16) NOT NULL,
-    remote_id VARCHAR(128),
     result_url VARCHAR(4096),
     error VARCHAR(240),
     created_at BIGINT NOT NULL,

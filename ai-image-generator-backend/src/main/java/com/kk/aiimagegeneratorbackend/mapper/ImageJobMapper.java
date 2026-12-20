@@ -14,7 +14,7 @@ public interface ImageJobMapper {
 
     String FIELDS = """
             id, employee_id AS employeeId, parent_id AS parentId, scene_id AS sceneId, fabric_id AS fabricId,
-            sheer_id AS sheerId, model, ratio, resolution, prompt, region, status, remote_id AS remoteId,
+            sheer_id AS sheerId, model, ratio, resolution, prompt, region, status,
             result_url AS resultUrl, error, created_at AS createdAt, next_at AS nextAt
             """;
 
@@ -49,16 +49,13 @@ public interface ImageJobMapper {
     List<ImageJob> history(String employeeId, Long beforeAt, String beforeId);
 
     @Select("SELECT " + FIELDS + """
-            FROM image_jobs WHERE status IN ('QUEUED', 'RUNNING', 'SAVING') AND next_at <= #{now}
+            FROM image_jobs WHERE status IN ('QUEUED', 'SAVING') AND next_at <= #{now}
             ORDER BY next_at, id LIMIT 12
             """)
     List<ImageJob> due(long now);
 
-    @Update("UPDATE image_jobs SET status = 'SUBMITTING' WHERE id = #{id} AND status = 'QUEUED'")
-    int claim(String id);
-
-    @Update("UPDATE image_jobs SET status = 'RUNNING', remote_id = #{remoteId}, next_at = #{nextAt} WHERE id = #{id}")
-    void running(String id, String remoteId, long nextAt);
+    @Update("UPDATE image_jobs SET status = 'SUBMITTING', model = #{model} WHERE id = #{id} AND status = 'QUEUED'")
+    int claim(String id, String model);
 
     @Update("UPDATE image_jobs SET status = 'SAVING', result_url = #{url}, next_at = #{nextAt} WHERE id = #{id}")
     void saving(String id, String url, long nextAt);
@@ -74,7 +71,7 @@ public interface ImageJobMapper {
 
     @Update("""
             UPDATE image_jobs SET status = 'FAILED', error = #{error}
-            WHERE status = 'SUBMITTING'
+            WHERE status IN ('SUBMITTING', 'RUNNING')
             """)
     void interruptSubmissions(String error);
 }

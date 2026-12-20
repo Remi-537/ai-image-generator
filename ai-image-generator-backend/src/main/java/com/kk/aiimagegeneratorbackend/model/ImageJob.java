@@ -2,7 +2,7 @@ package com.kk.aiimagegeneratorbackend.model;
 
 public record ImageJob(String id, String employeeId, String parentId, String sceneId, String fabricId,
                        String sheerId, String model, String ratio, String resolution, String prompt, String region,
-                       String status, String remoteId, String resultUrl, String error, long createdAt, long nextAt) {
+                       String status, String resultUrl, String error, long createdAt, long nextAt) {
 
     public record Request(String parentId, String sceneId, String fabricId, String sheerId, String model,
                           String ratio, String resolution, String prompt, Region region) {

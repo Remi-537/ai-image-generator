@@ -28,17 +28,18 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import com.kk.aiimagegeneratorbackend.service.EmployeeService;
+import com.kk.aiimagegeneratorbackend.service.impl.ImageJobServiceImpl;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
@@ -51,7 +52,6 @@ class AiImageGeneratorBackendApplicationTests {
 
     private static final JsonMapper JSON = new JsonMapper();
     private static final byte[] PHOTO = photo();
-    private static final AtomicReference<JsonNode> WAN = new AtomicReference<>();
     private static final AtomicReference<JsonNode> QWEN = new AtomicReference<>();
     private static final HttpServer PROVIDER = provider();
 
@@ -63,6 +63,12 @@ class AiImageGeneratorBackendApplicationTests {
 
     @Autowired
     EmployeeService employees;
+
+    @Autowired
+    JdbcTemplate database;
+
+    @Autowired
+    ImageJobServiceImpl imageJobs;
 
     private final HttpClient client = HttpClient.newHttpClient();
 
@@ -97,8 +103,9 @@ class AiImageGeneratorBackendApplicationTests {
         String sheer = upload(employee);
         send("GET", "/assets/" + scene, admin, null, 404);
         send("POST", "/jobs", employee, Map.of("sceneId", scene, "resolution", "unknown"), 400);
+        send("POST", "/jobs", employee, Map.of("sceneId", scene, "model", "wan"), 400);
         JsonNode job = json(send("POST", "/jobs", employee, Map.of(
-                "sceneId", scene, "fabricId", fabric, "sheerId", sheer, "model", "wan",
+                "sceneId", scene, "fabricId", fabric, "sheerId", sheer, "model", "auto",
                 "ratio", "4:3", "prompt", "两层窗帘",
                 "region", Map.of("left", 0.1, "top", 0.2, "right", 0.8, "bottom", 0.9)), 202));
         String id = job.path("id").asText();
@@ -108,24 +115,26 @@ class AiImageGeneratorBackendApplicationTests {
         String otherDevice = login("employee", "employee-start");
         JsonNode completed = awaitJob(otherDevice, id);
         assertEquals(id, json(send("GET", "/jobs", otherDevice, null, 200)).get(0).path("id").asText());
-        assertEquals("wan", completed.path("model").asText());
+        assertEquals("qwen", completed.path("model").asText());
         assertEquals("1K", completed.path("resolution").asText());
-        assertNotNull(WAN.get());
-        assertEquals("wan2.7-image-pro", WAN.get().path("model").asText());
-        assertEquals("1180*885", WAN.get().path("parameters").path("size").asText());
-        assertEquals(3, WAN.get().path("parameters").path("bbox_list").size());
-        assertEquals(40, WAN.get().path("parameters").path("bbox_list").get(0).get(0).get(0).asInt());
-        String wanPrompt = promptOf(WAN.get());
-        assertTrue(wanPrompt.contains("半开时按实际遮挡形成明暗过渡"));
-        assertTrue(wanPrompt.contains("只有客户明确要求拖地时才按要求表现拖地"));
-        assertTrue(wanPrompt.contains("不要做抽褶、波浪褶、折痕或皱纹"));
-        assertTrue(wanPrompt.contains("不透出窗框、窗外景物或后层轮廓"));
-        assertTrue(wanPrompt.contains("图2是朝室内的外层布帘参考"));
-        assertTrue(wanPrompt.contains("图3是靠窗的透光纱帘参考"));
-        assertTrue(wanPrompt.contains("必须同时生成布帘和纱帘"));
-        assertTrue(wanPrompt.contains("左右对称打开50%"));
-        assertTrue(wanPrompt.contains("左右布帘在窗宽范围内各遮挡25%"));
-        assertTrue(wanPrompt.contains("目标窗户位于图1左 10%、上 20% 至右 80%、下 90%"));
+        assertEquals("qwen-image-2.1-pro", QWEN.get().path("model").asText());
+        assertEquals("1180*885", QWEN.get().path("parameters").path("size").asText());
+        assertFalse(QWEN.get().path("parameters").has("bbox_list"));
+        String generationPrompt = promptOf(QWEN.get());
+        assertTrue(generationPrompt.contains("半开时按实际遮挡形成明暗过渡"));
+        assertTrue(generationPrompt.contains("只有客户明确要求拖地时才按要求表现拖地"));
+        assertTrue(generationPrompt.contains("不要做抽褶、波浪褶、折痕或皱纹"));
+        assertTrue(generationPrompt.contains("不透出窗框、窗外景物或后层轮廓"));
+        assertTrue(generationPrompt.contains("图2是朝室内的外层布帘参考"));
+        assertTrue(generationPrompt.contains("图3是靠窗的透光纱帘参考"));
+        assertTrue(generationPrompt.contains("必须同时生成布帘和纱帘"));
+        assertTrue(generationPrompt.contains("左右对称打开50%"));
+        assertTrue(generationPrompt.contains("左右布帘在窗宽范围内各遮挡25%"));
+        assertTrue(generationPrompt.contains("目标窗户位于图1左 10%、上 20% 至右 80%、下 90%"));
+
+        // 用已生成的文件模拟旧方案，验证模型退役后仍可读取和继续编辑。
+        database.update("UPDATE image_jobs SET model = 'wan' WHERE id = ?", id);
+        assertEquals("wan", json(send("GET", "/jobs/" + id, otherDevice, null, 200)).path("model").asText());
         assertEquals(320, ImageIO.read(new ByteArrayInputStream(
                 send("GET", "/jobs/" + id + "/images/thumbnail", otherDevice, null, 200).body())).getWidth());
         assertArrayEquals(PHOTO, send("GET", "/jobs/" + id + "/images/original", otherDevice, null, 200).body());
@@ -179,10 +188,19 @@ class AiImageGeneratorBackendApplicationTests {
         assertFalse(sheerPrompt.contains("是朝室内的外层布帘参考"));
 
         String personId = person.path("id").asText();
+        database.update("""
+                INSERT INTO image_jobs (id, employee_id, scene_id, model, ratio, prompt, status, created_at, next_at)
+                VALUES ('old-running', ?, ?, 'wan', 'original', '', 'RUNNING', 0, 0)
+                """, personId, scene);
+        imageJobs.recover();
+        JsonNode retired = json(send("GET", "/jobs/old-running", otherDevice, null, 200));
+        assertEquals("FAILED", retired.path("status").asText());
+        assertTrue(retired.path("error").asText().contains("请使用千问重试"));
+
         send("POST", "/employees/" + personId + "/password", admin, Map.of("password", "employee-reset"), 204);
         send("GET", "/jobs", otherDevice, null, 401);
         String resetSession = login("employee", "employee-reset");
-        assertEquals(6, json(send("GET", "/jobs", resetSession, null, 200)).size());
+        assertEquals(7, json(send("GET", "/jobs", resetSession, null, 200)).size());
         send("POST", "/employees/" + personId + "/status", admin, Map.of("active", false), 204);
         send("GET", "/jobs", resetSession, null, 401);
         send("POST", "/session", null, Map.of("username", "employee", "password", "employee-reset"), 401);
@@ -261,13 +279,6 @@ class AiImageGeneratorBackendApplicationTests {
     private static HttpServer provider() {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/api/v1/services/aigc/image-generation/generation", exchange -> {
-                WAN.set(JSON.readTree(exchange.getRequestBody()));
-                assertTrue("enable".equals(exchange.getRequestHeaders().getFirst("X-DashScope-Async")));
-                reply(exchange, "application/json", JSON.writeValueAsBytes(
-                        Map.of("output", Map.of("task_id", "wan-test", "task_status", "PENDING"))));
-            });
-            server.createContext("/api/v1/tasks/wan-test", exchange -> result(exchange));
             server.createContext("/api/v1/services/aigc/multimodal-generation/generation", exchange -> {
                 QWEN.set(JSON.readTree(exchange.getRequestBody()));
                 result(exchange);
@@ -284,7 +295,7 @@ class AiImageGeneratorBackendApplicationTests {
         Object choices = List.of(Map.of("message", Map.of("content",
                 List.of(Map.of("image", providerUrl() + "/fixture.png")))));
         reply(exchange, "application/json", JSON.writeValueAsBytes(
-                Map.of("output", Map.of("task_status", "SUCCEEDED", "choices", choices))));
+                Map.of("output", Map.of("choices", choices))));
     }
 
     private static void reply(HttpExchange exchange, String type, byte[] data) throws IOException {

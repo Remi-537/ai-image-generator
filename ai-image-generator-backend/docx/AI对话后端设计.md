@@ -1,5 +1,13 @@
 # 帘景 AI 对话后端设计
 
+## 回答与输入交互
+
+参考 [chat-demo v0.1.4](https://github.com/deepseek-ai/chat-demo/tree/cdf9617)（MIT）的消息渲染、附件任务、录音与滚动行为。客户端沿用帘景员工会话和图片任务，结构化回复、链接阅读与语音通过共享后端接入 DeepSeek。
+
+网页使用 Markdown、KaTeX 和 Mermaid 渲染正文。Android 使用 Markwon 原生排版和 JLaTeXMath 公式渲染，Mermaid 资源随安装包分发。两个客户端通过 SSE 接收正文、思考和联网步骤，回复结束后可朗读或重新生成。
+
+普通提问的分支记录父消息和父回复，历史数据首次产生分支时按原顺序补齐。切换提问和回答版本后，客户端尽量保持该轮消息在视口中的位置。续写给当前结束的回复创建新版本，旧回复仍可查看。DeepSeek 的前缀续写只支持未调用联网工具的被截断或停止的回复。 [联网工具与续写](https://api-docs.deepseek.com/zh-cn/guides/web_tools/)
+
 Android 使用原生页面，移动端布局、控件和图标参考 DeepSeek 官方 [chat-demo v0.1.4](https://github.com/deepseek-ai/chat-demo/tree/cdf9617)。对话入口属于工具页。员工登录后，在对话侧栏查看自己的会话历史。窗帘试装的图片、生成任务和历史继续使用现有接口。
 
 后端已提供下列接口。启动时通过 `DEEPSEEK_API_KEY` 配置服务密钥，`DEEPSEEK_BASE_URL` 默认指向 `https://api.deepseek.com`。现有 MySQL 初始化会创建聊天表。后端只返回应用自己的附件 ID，DeepSeek 文件 ID 保存在服务端。
@@ -9,7 +17,7 @@ Android 使用原生页面，移动端布局、控件和图标参考 DeepSeek �
 | 参考方案 | 采用的部分 | 实现取舍 |
 | --- | --- | --- |
 | [DeepSeek chat-demo](https://github.com/deepseek-ai/chat-demo/tree/cdf9617)，MIT，2026-11-24 更新，官方开源示例 | 移动端会话布局、附件与语音草稿流程 | 将示例的直连与浏览器本地存储替换为公司后端代理和员工维度的数据库存储，原生端沿用现有登录凭证 |
-| [DeepSeek 官方 API](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion) | `deepseek-flash`、OpenAI 兼容的 Chat Completions 与 Files、流式响应和工具调用 | 聊天、图片和文档统一走 DeepSeek 的 OpenAI 兼容协议。语音沿用官方示例的 ASR 接口。客户端使用公司服务定义的消息格式 |
+| [DeepSeek 官方 API](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion) | `deepseek-flash`、OpenAI 兼容的 Chat Completions 与 Files、流式响应和工具调用 | 聊天、图片和文档走 DeepSeek 的 OpenAI 兼容协议。语音沿用官方示例的 ASR 和 TTS 接口。客户端使用公司服务定义的消息格式 |
 
 聊天流式回答优先采用 SSE，客户端展示增量，返回应用后以服务端快照恢复。仅轮询可以复用窗帘任务的模式，但短轮询会使回答成批跳出，间隔太短又会增加请求。WebSocket 适合持续双向会话，本工具只需要上传后接收回答，首版采用 REST 与 SSE 即可。
 

@@ -92,6 +92,9 @@ public interface ChatMapper {
     @Update("UPDATE chat_messages SET active_reply_id = #{replyId} WHERE employee_id = #{employeeId} AND id = #{id}")
     void selectReply(String employeeId, String id, String replyId);
 
+    @Update("UPDATE chat_replies SET answer = #{answer}, provider_blocks = #{details} WHERE id = #{id}")
+    void seedReply(String id, String answer, String details);
+
     @Select("SELECT " + MESSAGE + " FROM chat_messages WHERE employee_id = #{employeeId} AND id = #{id}")
     Message message(String employeeId, String id);
 

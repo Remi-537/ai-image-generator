@@ -90,6 +90,28 @@ public class DeepSeekChatClient {
         return response.path("text").asText();
     }
 
+    public InputStream readAloud(String text, String voice) {
+        if (!"stella".equals(voice) && !"tide".equals(voice)) {
+            throw new ChatFailure(HttpStatus.BAD_REQUEST, "VOICE_INVALID", "请选择支持的朗读音色");
+        }
+        var body = Map.of("text", text, "voice_id", voice, "format", "pcm", "filter_markdown", true);
+        var request = request("/v1/tools/tts").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body))).build();
+        try {
+            var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            if (response.statusCode() >= 400) close(response.body());
+            checkStatus(response.statusCode());
+            return response.body();
+        } catch (HttpTimeoutException exception) {
+            throw timeout();
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw interrupted();
+        } catch (IOException exception) {
+            throw unavailable();
+        }
+    }
+
     private HttpRequest multipart(String route, Path path, String filename, String mediaType, String purpose) {
         String boundary = "curtain-" + UUID.randomUUID();
         var parts = new ArrayList<HttpRequest.BodyPublisher>();
@@ -171,10 +193,12 @@ public class DeepSeekChatClient {
         }
     }
 
-    public Result complete(Map<String, Object> input, Consumer<String> partial, Runnable reasoningReceived,
+    public Result complete(Map<String, Object> input, boolean continuation, Consumer<String> partial,
+                           Consumer<String> reasoningReceived, Consumer<JsonNode> toolEvent,
                            Consumer<InputStream> activeStream) {
         try {
-            HttpRequest request = request("/chat/completions").header("Content-Type", "application/json")
+            String route = continuation && !origin.endsWith("/beta") ? "/beta/chat/completions" : "/chat/completions";
+            HttpRequest request = request(route).header("Content-Type", "application/json")
                     .header("Accept", "text/event-stream")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(input))).build();
             var response = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
@@ -187,7 +211,7 @@ public class DeepSeekChatClient {
                     close(stream);
                 }, 3, TimeUnit.MINUTES);
                 try {
-                    Result result = readStream(stream, partial, reasoningReceived);
+                    Result result = readStream(stream, partial, reasoningReceived, toolEvent);
                     if (expired.get()) throw timeout();
                     return result;
                 } catch (IOException | ChatFailure exception) {
@@ -209,7 +233,8 @@ public class DeepSeekChatClient {
         }
     }
 
-    private Result readStream(InputStream stream, Consumer<String> partial, Runnable reasoningReceived) throws IOException {
+    private Result readStream(InputStream stream, Consumer<String> partial, Consumer<String> reasoningReceived,
+                              Consumer<JsonNode> toolEvent) throws IOException {
         var answer = new StringBuilder();
         var reasoning = new StringBuilder();
         var details = json.createObjectNode();
@@ -234,14 +259,16 @@ public class DeepSeekChatClient {
             JsonNode delta = choice.path("delta");
             if (choice.hasNonNull("finish_reason")) finish = choice.path("finish_reason").asText();
             String thought = delta.path("reasoning_content").asText("");
-            if (!thought.isBlank()) reasoningReceived.run();
+            if (!thought.isEmpty()) reasoningReceived.accept(thought);
             reasoning.append(thought);
             if (delta.hasNonNull("content")) {
                 String piece = delta.path("content").asText();
                 answer.append(piece);
                 partial.accept(piece);
             }
-            if ("step_reasoning_done".equals(choice.path("server_tool_event").path("type").asText(""))) {
+            JsonNode step = choice.path("server_tool_event");
+            if (step.isObject()) toolEvent.accept(step);
+            if ("step_reasoning_done".equals(step.path("type").asText(""))) {
                 // 前置步骤的思考已包含在最终工具调用中，顶层只保存最后一步。
                 reasoning.setLength(0);
             }
@@ -255,6 +282,7 @@ public class DeepSeekChatClient {
             throw new ChatFailure(HttpStatus.BAD_GATEWAY, "UPSTREAM_INCOMPLETE", "模型未完成本次回答");
         }
         if (!reasoning.isEmpty()) details.put("reasoning_content", reasoning.toString());
+        details.put("finish_reason", finish);
         return new Result(answer.toString(), details);
     }
 

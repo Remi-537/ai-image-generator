@@ -151,13 +151,25 @@ class MainActivity : AppCompatActivity() {
             work({
                 val output = contentResolver.openOutputStream(uri) ?: throw IOException("无法打开保存位置")
                 output.use { target -> file.inputStream().use { it.copyTo(target) } }
-            }, { notify("原图已保存") }, ::notify)
+            }, { notify("文件已保存") }, ::notify)
         }
     }
 
     private val chatAttachments = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
         if (screen != Screen.CHAT) return@registerForActivityResult
         chat?.addAttachments(files)
+    }
+
+    private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (screen == Screen.CHAT) chat?.microphonePermission(granted)
+    }
+
+    internal fun requestChatMicrophone() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            chat?.microphonePermission(true)
+        } else {
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     private val heartbeat = object : Runnable {
@@ -912,6 +924,22 @@ class MainActivity : AppCompatActivity() {
 
     internal fun downloadChatImage(image: ChatImage, control: View) {
         downloadPhoto(image.path("original"), "对话图片-" + image.id.take(8), control)
+    }
+
+    internal fun downloadChatAttachment(attachment: ChatAttachment, control: View) {
+        control.isEnabled = false
+        authenticated({ account -> repo.image(account, attachment.download) }, { file ->
+            control.isEnabled = true
+            pendingDownload = file
+            saveDocument.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = java.net.URLConnection.guessContentTypeFromName(attachment.name) ?: "application/octet-stream"
+                putExtra(Intent.EXTRA_TITLE, attachment.name)
+            })
+        }, {
+            control.isEnabled = true
+            notify(it)
+        })
     }
 
     internal fun previewChatImage(thumbnail: String, preview: String) {

@@ -35,15 +35,18 @@ public class ChatReplyWorker {
     private final ChatFiles files;
     private final DeepSeekChatClient provider;
     private final JsonMapper json;
+    private final ChatTimeline timeline;
     private final Semaphore slots = new Semaphore(4);
     private final ExecutorService executor = Executors.newFixedThreadPool(4);
     private final Map<String, Running> running = new ConcurrentHashMap<>();
 
-    public ChatReplyWorker(ChatMapper mapper, ChatFiles files, DeepSeekChatClient provider, JsonMapper json) {
+    public ChatReplyWorker(ChatMapper mapper, ChatFiles files, DeepSeekChatClient provider, JsonMapper json,
+                           ChatTimeline timeline) {
         this.mapper = mapper;
         this.files = files;
         this.provider = provider;
         this.json = json;
+        this.timeline = timeline;
     }
 
     @Scheduled(fixedDelay = 350)
@@ -88,12 +91,21 @@ public class ChatReplyWorker {
         long started = System.nanoTime();
         try {
             if (!isRunning(reply, run)) return;
-            Map<String, Object> input = input(reply, run);
+            boolean continuation = !reply.answer().isBlank();
+            if (continuation && reply.providerBlocks() != null) {
+                run.continuedFrom = json.readTree(reply.providerBlocks()).path("continued_from").asText("");
+            }
+            run.answer.append(reply.answer());
+            Map<String, Object> input = input(reply, run, continuation);
             if (!isRunning(reply, run)) return;
-            var result = provider.complete(input, piece -> progress(reply, run, piece),
-                    () -> reasoning(reply, run), run::attach);
+            var result = provider.complete(input, continuation, piece -> progress(reply, run, piece),
+                    piece -> reasoning(reply, run, piece), step -> tool(reply, run, step), run::attach);
             if (run.reasoningReceived) result.details().put("reasoning_received", true);
-            if (mapper.saveReply(reply.id(), Status.SUCCEEDED, result.answer(), result.details().toString(), null,
+            if (!run.continuedFrom.isEmpty()) result.details().put("continued_from", run.continuedFrom);
+            if (!run.thought.isEmpty()) result.details().put("visible_reasoning", run.thought.toString());
+            if (!run.steps.isEmpty()) result.details().set("tool_steps", json.valueToTree(run.steps.values()));
+            if (!run.toolSources.isEmpty()) result.details().set("tool_sources", json.valueToTree(run.toolSources.values()));
+            if (mapper.saveReply(reply.id(), Status.SUCCEEDED, run.answer.toString(), result.details().toString(), null,
                     System.currentTimeMillis()) == 1) {
                 log.info("对话回复 {} 已生成，耗时 {} 毫秒，输入令牌 {}，输出令牌 {}", reply.id(),
                         Duration.ofNanos(System.nanoTime() - started).toMillis(),
@@ -120,10 +132,45 @@ public class ChatReplyWorker {
         }
     }
 
-    private void reasoning(Reply reply, Running run) {
-        if (reply.thinking() && !run.reasoningReceived) {
+    private void reasoning(Reply reply, Running run, String piece) {
+        if (!reply.thinking()) return;
+        run.thought.append(piece);
+        if (!run.thought.toString().isBlank()
+                && (!run.reasoningReceived || System.currentTimeMillis() - run.publishedAt >= 300)) {
             run.reasoningReceived = true;
             publishProgress(reply, run, System.currentTimeMillis());
+        }
+    }
+
+    private void tool(Reply reply, Running run, JsonNode step) {
+        String type = step.path("type").asText("");
+        if (type.equals("step_reasoning_done") && !run.thought.isEmpty()) {
+            run.thought.append("\n\n");
+        }
+        if (!type.equals("call_started") && !type.equals("call_completed")) return;
+        JsonNode call = step.path("call");
+        JsonNode action = call.path("action");
+        String name = call.path("type").asText("");
+        String key = step.path("step").asText("") + ":" + call.path("index").asText("") + ":" + call.path("id").asText("");
+        String query = action.path("query").asText("");
+        if (query.isEmpty() && action.path("queries").isArray()) {
+            List<String> queries = new ArrayList<>();
+            action.path("queries").forEach(value -> queries.add(value.asText("")));
+            query = String.join("、", queries);
+        }
+        var previous = run.steps.getOrDefault(key, Map.of());
+        if (query.isEmpty()) query = previous.getOrDefault("query", "");
+        run.steps.put(key, Map.of("type", type, "name", name,
+                "query", query, "url", action.path("url").asText(previous.getOrDefault("url", ""))));
+        call.path("sources").forEach(source -> addToolSource(run, source));
+        addToolSource(run, call.path("page"));
+        publishProgress(reply, run, System.currentTimeMillis());
+    }
+
+    private void addToolSource(Running run, JsonNode source) {
+        String url = source.path("url").asText("");
+        if (url.startsWith("https://") || url.startsWith("http://")) {
+            run.toolSources.put(url, Map.of("url", url, "title", source.path("title").asText("")));
         }
     }
 
@@ -135,7 +182,15 @@ public class ChatReplyWorker {
     }
 
     private String progressDetails(Running run) {
-        return run.reasoningReceived ? "{\"reasoning_received\":true}" : null;
+        var details = json.createObjectNode();
+        if (!run.continuedFrom.isEmpty()) details.put("continued_from", run.continuedFrom);
+        if (run.reasoningReceived) {
+            details.put("reasoning_received", true);
+            details.put("visible_reasoning", run.thought.toString());
+        }
+        if (!run.steps.isEmpty()) details.set("tool_steps", json.valueToTree(run.steps.values()));
+        if (!run.toolSources.isEmpty()) details.set("tool_sources", json.valueToTree(run.toolSources.values()));
+        return details.isEmpty() ? null : details.toString();
     }
 
     private boolean isRunning(Reply reply, Running run) {
@@ -143,22 +198,27 @@ public class ChatReplyWorker {
         return !run.cancelled && current != null && current.status() == Status.RUNNING;
     }
 
-    private Map<String, Object> input(Reply reply, Running run) {
+    private Map<String, Object> input(Reply reply, Running run, boolean continuation) {
         Message target = mapper.message(reply.employeeId(), reply.messageId());
         if (target == null) throw new IllegalStateException("对话消息已移除");
-        List<Message> history = new ArrayList<>(mapper.messages(reply.employeeId(), reply.conversationId(), target.sequence(), 30));
+        var tree = timeline.load(reply.employeeId(), reply.conversationId());
+        List<Message> path = tree.path(target.id());
+        List<Message> history = new ArrayList<>(path.stream().skip(1).limit(30).toList());
         Collections.reverse(history);
         List<Map<String, Object>> messages = new ArrayList<>();
         Map<String, String> fileIds = new LinkedHashMap<>();
         for (Message message : history) {
-            if (message.activeReplyId() == null) continue;
-            Reply previous = mapper.reply(reply.employeeId(), message.activeReplyId());
-            if (previous == null || previous.status() != Status.SUCCEEDED) continue;
+            int childIndex = path.indexOf(message) - 1;
+            String previousId = tree.links().get(path.get(childIndex).id()).parentReplyId();
+            if (previousId == null) continue;
+            Reply previous = mapper.reply(reply.employeeId(), previousId);
+            if (previous == null || previous.answer().isBlank()
+                    || previous.status() != Status.SUCCEEDED && previous.status() != Status.STOPPED) continue;
             messages.add(user(message, run, fileIds));
             var assistant = new LinkedHashMap<String, Object>();
             assistant.put("role", "assistant");
             assistant.put("content", previous.answer());
-            if (reply.search() && previous.providerBlocks() != null) {
+            if (!continuation && previous.providerBlocks() != null) {
                 JsonNode details = json.readTree(previous.providerBlocks());
                 for (String field : List.of("reasoning_content", "server_tool_calls")) {
                     if (details.hasNonNull(field)) assistant.put(field, details.path(field));
@@ -167,6 +227,7 @@ public class ChatReplyWorker {
             messages.add(assistant);
         }
         messages.add(user(target, run, fileIds));
+        if (continuation) messages.add(Map.of("role", "assistant", "content", reply.answer(), "prefix", true));
         var request = new LinkedHashMap<String, Object>();
         request.put("model", "deepseek-flash");
         request.put("stream", true);
@@ -174,7 +235,9 @@ public class ChatReplyWorker {
         request.put("messages", messages);
         request.put("thinking", Map.of("type", reply.thinking() ? "enabled" : "disabled"));
         if (reply.thinking()) request.put("reasoning_effort", "high");
-        if (reply.search()) request.put("tools", List.of(Map.of("type", "deepseek_web_search")));
+        if (!continuation) request.put("tools", reply.search()
+                ? List.of(Map.of("type", "deepseek_web_search"), Map.of("type", "deepseek_read_url"))
+                : List.of(Map.of("type", "deepseek_read_url")));
         return request;
     }
 
@@ -214,9 +277,13 @@ public class ChatReplyWorker {
 
         private final String conversationId;
         private final StringBuilder answer = new StringBuilder();
+        private final StringBuilder thought = new StringBuilder();
+        private final Map<String, Map<String, String>> steps = new LinkedHashMap<>();
+        private final Map<String, Map<String, String>> toolSources = new LinkedHashMap<>();
         private volatile InputStream stream;
         private volatile boolean cancelled;
         private boolean reasoningReceived;
+        private String continuedFrom = "";
         private long publishedAt;
 
         private Running(String conversationId) {

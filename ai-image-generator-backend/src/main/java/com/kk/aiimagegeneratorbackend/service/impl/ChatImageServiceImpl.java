@@ -14,6 +14,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import com.kk.aiimagegeneratorbackend.chat.ChatFailure;
+import com.kk.aiimagegeneratorbackend.chat.ChatTimeline;
 import com.kk.aiimagegeneratorbackend.image.ImageFiles;
 import com.kk.aiimagegeneratorbackend.image.ImageFiles.ImageFile;
 import com.kk.aiimagegeneratorbackend.mapper.ChatImageMapper;
@@ -39,15 +40,17 @@ public class ChatImageServiceImpl implements ChatImageService {
     private final ImageJobService queue;
     private final ImageFiles files;
     private final ObjectMapper json;
+    private final ChatTimeline timeline;
 
     public ChatImageServiceImpl(ChatMapper chats, ChatImageMapper turns, ImageJobMapper jobs,
-                                ImageJobService queue, ImageFiles files, ObjectMapper json) {
+                                ImageJobService queue, ImageFiles files, ObjectMapper json, ChatTimeline timeline) {
         this.chats = chats;
         this.turns = turns;
         this.jobs = jobs;
         this.queue = queue;
         this.files = files;
         this.json = json;
+        this.timeline = timeline;
     }
 
     @Override
@@ -109,11 +112,14 @@ public class ChatImageServiceImpl implements ChatImageService {
         queue.queueChatImage(employeeId, jobId, base, input.ratio(), input.resolution(), input.text());
         long time = Math.max(System.currentTimeMillis(), conversation.updatedAt() + 1);
         long sequence = chats.lastSequence(conversationId) + 1;
-        chats.insertMessage(new Message(messageId, conversationId, employeeId, sequence, input.text(), null, time));
+        ChatTimeline.Tree tree = root == null ? timeline.load(employeeId, conversationId) : null;
+        Message message = new Message(messageId, conversationId, employeeId, sequence, input.text(), null, time);
+        chats.insertMessage(message);
         Stored turn = new Stored(messageId, jobId, employeeId, conversationId, input.clientRequestId(),
                 requestJson, json.writeValueAsString(assets), null);
         turns.insert(turn);
         if (root != null) turns.insertRevision(messageId, root);
+        else timeline.append(tree, message, null);
         turns.saveMode(conversationId, "image");
         if (sequence == 1 && "新对话".equals(conversation.title())) {
             String title = input.text().replaceAll("\\s+", " ");

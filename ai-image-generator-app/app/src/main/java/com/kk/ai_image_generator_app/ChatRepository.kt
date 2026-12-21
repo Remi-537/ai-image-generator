@@ -5,6 +5,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 
 import java.io.IOException
+import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.util.UUID
 
@@ -17,14 +19,23 @@ internal data class ChatConversation(val id: String, val title: String)
 
 internal data class ChatContext(val imageMode: Boolean, val generating: Boolean)
 
-internal data class ChatAttachment(val id: String, val name: String, val thumbnail: String?)
+internal data class ChatAttachment(val id: String, val name: String, val thumbnail: String?, val download: String)
+
+internal data class ChatSource(val url: String, val title: String, val end: Int)
+
+internal data class ChatQuestionVersion(val id: String, val text: String)
 
 internal data class ChatReply(
     val id: String,
     val text: String,
     val status: String,
     val revision: Long,
-    val reasoningReceived: Boolean = false
+    val reasoningReceived: Boolean = false,
+    val reasoning: String = "",
+    val steps: List<String> = emptyList(),
+    val sources: List<ChatSource> = emptyList(),
+    val canContinue: Boolean = false,
+    val messageId: String = ""
 ) {
     val pending: Boolean get() = status == "QUEUED" || status == "RUNNING"
 }
@@ -35,7 +46,9 @@ internal data class ChatTurn(
     val attachments: List<ChatAttachment>,
     val reply: ChatReply?,
     val image: ChatImage?,
-    val imageVersions: List<ChatImage>
+    val imageVersions: List<ChatImage>,
+    val replies: List<ChatReply>,
+    val questionVersions: List<ChatQuestionVersion>
 )
 
 internal data class ChatImage(
@@ -105,6 +118,29 @@ internal class ChatRepository(
     fun stop(replyId: String): ChatReply =
         reply(json("/chat/replies/$replyId/stop", JSONObject()))
 
+    fun continueReply(replyId: String, body: JSONObject) =
+        submitted(json("/chat/replies/$replyId/continue", body))
+
+    fun select(messageId: String, replyId: String?) {
+        json("/chat/messages/$messageId/selection", JSONObject().put("replyId", replyId), "PUT")
+    }
+
+    fun draft(id: String?) = preferences.getString("$selectedKey-draft-${id.orEmpty()}", "").orEmpty()
+
+    fun saveDraft(id: String?, text: String) {
+        val key = "$selectedKey-draft-${id.orEmpty()}"
+        preferences.edit().apply { if (text.isEmpty()) remove(key) else putString(key, text) }.apply()
+    }
+
+    fun audio(replyId: String, connect: (HttpURLConnection) -> Unit, receive: (InputStream) -> Unit) {
+        transport.request("/chat/replies/$replyId/audio", account, prepare = { connect(this) }) { connection ->
+            connection.inputStream.use(receive)
+        }
+    }
+
+    fun transcribe(file: File, connect: (HttpURLConnection) -> Unit): String =
+        multipart("/chat/voice/transcriptions", "recording.wav", "audio/wav", file::inputStream, connect).getString("text")
+
     fun events(
         id: String,
         connected: (HttpURLConnection) -> Unit,
@@ -137,17 +173,25 @@ internal class ChatRepository(
     fun uploadAsset(uri: Uri) = transport.upload(account, uri)
 
     fun uploadAttachment(uri: Uri): ChatAttachment {
-        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        val filename = attachmentName(uri).replace(Regex("[\r\n\"]"), "_")
+        val mediaType = resolver.getType(uri) ?: "application/octet-stream"
+        return attachment(multipart("/chat/attachments", filename, mediaType, { resolver.openInputStream(uri) }))
+    }
+
+    fun attachmentName(uri: Uri): String =
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
             ?: uri.lastPathSegment.orEmpty().substringAfterLast('/').ifBlank { "附件" }
-        val filename = name.replace(Regex("[\r\n\"]"), "_")
-        val mediaType = resolver.getType(uri) ?: "application/octet-stream"
+
+    private fun multipart(path: String, filename: String, mediaType: String, source: () -> InputStream?,
+                          connect: (HttpURLConnection) -> Unit = {}): JSONObject {
         val boundary = "curtain-" + UUID.randomUUID()
-        return transport.request("/chat/attachments", account, "POST", {
+        return transport.request(path, account, "POST", {
+            connect(this)
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             setChunkedStreamingMode(32 * 1024)
-            val source = resolver.openInputStream(uri) ?: throw IOException("无法读取附件")
-            source.use { input ->
+            val stream = source() ?: throw IOException("无法读取附件")
+            stream.use { input ->
                 outputStream.use { output ->
                     output.write(("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; " +
                         "filename=\"$filename\"\r\nContent-Type: $mediaType\r\n\r\n").toByteArray())
@@ -156,7 +200,7 @@ internal class ChatRepository(
                 }
             }
         }) { connection ->
-            attachment(JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }))
+            JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
         }
     }
 
@@ -175,14 +219,17 @@ internal class ChatRepository(
 
     private fun turn(value: JSONObject): ChatTurn {
         val active = value.optional("activeReplyId")
-        val selected = value.getJSONArray("replies").objects().firstOrNull { it.optString("replyId") == active }
+        val replies = value.getJSONArray("replies").objects().map(::reply)
+        val versions = value.optJSONArray("messageVersions")?.objects().orEmpty()
         return ChatTurn(value.getString("id"), value.optString("text"),
-            value.getJSONArray("attachments").objects().map(::attachment), selected?.let(::reply),
-            value.optJSONObject("image")?.let(::image), value.optJSONArray("imageVersions")?.objects()?.map(::image).orEmpty())
+            value.getJSONArray("attachments").objects().map(::attachment), replies.firstOrNull { it.id == active },
+            value.optJSONObject("image")?.let(::image), value.optJSONArray("imageVersions")?.objects()?.map(::image).orEmpty(),
+            replies, versions.map { ChatQuestionVersion(it.getString("id"), it.optString("text")) })
     }
 
     private fun attachment(value: JSONObject) = ChatAttachment(value.getString("attachmentId"),
-        value.getString("filename"), value.optional("thumbnailUrl")?.removePrefix("/api"))
+        value.getString("filename"), value.optional("thumbnailUrl")?.removePrefix("/api"),
+        value.optString("downloadUrl").removePrefix("/api"))
 
     private fun image(value: JSONObject): ChatImage {
         val assets = value.getJSONArray("assetIds")
@@ -195,10 +242,23 @@ internal class ChatRepository(
 
     private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 
-    private fun submitted(value: JSONObject) = ChatReply(value.getString("replyId"), "", value.getString("status"), 0)
+    private fun submitted(value: JSONObject) = ChatReply(value.getString("replyId"), "", value.getString("status"), 0,
+        messageId = value.getString("messageId"))
 
     companion object {
         fun reply(value: JSONObject) = ChatReply(value.getString("replyId"), value.optString("text"),
-            value.getString("status"), value.optLong("revision"), value.optBoolean("reasoningReceived"))
+            value.getString("status"), value.optLong("revision"), value.optBoolean("reasoningReceived"),
+            value.optString("reasoning"), value.optJSONArray("steps")?.let { steps ->
+                List(steps.length()) { index ->
+                    val step = steps.getJSONObject(index)
+                    val label = if (step.optString("name") == "deepseek_read_url") "阅读链接" else "联网搜索"
+                    "$label ${step.optString("query").ifBlank { step.optString("url") }}".trim()
+                }
+            }.orEmpty(), value.optJSONArray("sources")?.let { sources ->
+                List(sources.length()) { index ->
+                    val source = sources.getJSONObject(index)
+                    ChatSource(source.optString("url"), source.optString("title"), source.optInt("endIndex"))
+                }
+            }.orEmpty(), value.optBoolean("canContinue"))
     }
 }

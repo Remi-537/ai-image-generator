@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -19,10 +20,12 @@ import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.PathInterpolator
+import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -35,7 +38,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.AppCompatEditText
 import androidx.appcompat.widget.TooltipCompat
+import androidx.core.view.ViewCompat
 import androidx.core.widget.doAfterTextChanged
 
 import java.net.HttpURLConnection
@@ -61,6 +66,7 @@ internal class ChatScreen(
     private val selection = 0xffecf2ff.toInt()
     private val thinOverlay = 0xff172440.toInt()
     private val tap = ColorStateList.valueOf(0x100f1115)
+    private val markdown by lazy { ChatMarkdown(context) }
 
     private val page = column().apply { setBackgroundColor(Color.WHITE) }
     private val header = row().apply { setPadding(dp(10), dp(8), dp(10), 0) }
@@ -86,7 +92,7 @@ internal class ChatScreen(
         addView(attachments, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         visibility = GONE
     }
-    private val input = EditText(context).apply {
+    private val input = AppCompatEditText(context).apply {
         background = null
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         gravity = Gravity.TOP or Gravity.START
@@ -108,6 +114,14 @@ internal class ChatScreen(
         renderParameters()
     }
     private val attach = icon(R.drawable.ic_chat_attach, "添加图片或文件", 16, 34)
+    private val microphone = icon(R.drawable.ic_chat_mic, "语音输入", 16, 34) { voiceInput() }
+    private val cancelVoice = icon(android.R.drawable.ic_menu_close_clear_cancel, "取消语音", 15, 30) { cancelVoice() }
+    private val jump = icon(R.drawable.ic_chat_send, "回到最新消息", 18, 40) { scrollToEnd() }.apply {
+        rotation = 180f
+        visibility = GONE
+        background = rounded(Color.WHITE, 20, border)
+        elevation = dp(3).toFloat()
+    }
     private val send = icon(R.drawable.ic_chat_send, "发送", 16, 34) { submit() }
     private val parameters = row().apply { visibility = GONE }
     private val progress = label("", 12, muted).apply {
@@ -122,7 +136,13 @@ internal class ChatScreen(
     private val draftPhotos = mutableListOf<String>()
     private val conversations = mutableListOf<ChatConversation>()
     private val turns = mutableListOf<ChatTurn>()
-    private val replyLabels = mutableMapOf<String, TextView>()
+    private val replyLabels = mutableMapOf<String, LinearLayout>()
+    private val reasoningOpen = mutableSetOf<String>()
+    private val turnViews = mutableMapOf<String, View>()
+    private val pendingAttachments = mutableListOf<PendingAttachment>()
+    private val uploadOrders = mutableMapOf<String, Int>()
+    private var nextUploadOrder = 1
+    private val drafts = mutableMapOf<String?, Pair<List<ChatAttachment>, List<String>>>()
     private val imageVersions = mutableMapOf<String, String>()
     private var conversation: String? = null
     private var historyCursor: String? = null
@@ -134,6 +154,12 @@ internal class ChatScreen(
     private var loadingHistory = false
     private var sending = false
     private var uploading = false
+    private var recording: ChatRecording? = null
+    private var transcription: ReplyStream? = null
+    private var audio: ReplyStream? = null
+    private var requestingMicrophone = false
+    private var restoringDraft = false
+    private val voiceTimeout = Runnable { if (recording != null) voiceInput() }
     private var modeChanging = false
     private var imageMode = false
     private var imageBusy = false
@@ -171,6 +197,11 @@ internal class ChatScreen(
         @Volatile var connection: HttpURLConnection? = null
     }
 
+    private class PendingAttachment(val uri: Uri, val name: String, val picture: Boolean, val order: Int) {
+        var failure: String? = null
+        var active = false
+    }
+
     init {
         isFocusableInTouchMode = true
         addView(page, LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -185,6 +216,9 @@ internal class ChatScreen(
                 marginStart = dp(16)
                 marginEnd = dp(16)
             })
+            addView(jump, LayoutParams(dp(40), dp(40), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = dp(12)
+            })
         }
         page.addView(body, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         page.addView(progress, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -194,7 +228,26 @@ internal class ChatScreen(
         })
         page.addView(notice, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         attach.setOnClickListener { onAttach(imageMode) }
-        input.doAfterTextChanged { updateSend() }
+        input.doAfterTextChanged {
+            if (!restoringDraft) repository.saveDraft(conversation, it.toString())
+            updateSend()
+        }
+        input.setOnKeyListener { _, key, event ->
+            if (key != KeyEvent.KEYCODE_ENTER || event.isShiftPressed ||
+                (input.text?.let(BaseInputConnection::getComposingSpanStart) ?: -1) >= 0 || !send.isEnabled
+                || (!imageMode && runningReply() != null)) false else {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) submit()
+                true
+            }
+        }
+        ViewCompat.setOnReceiveContentListener(input, arrayOf("image/*", "application/*", "text/uri-list")) { _, content ->
+            val split = content.partition { item -> item.uri?.scheme == "content" }
+            split.first?.clip?.let { clip ->
+                addAttachments(List(clip.itemCount) { clip.getItemAt(it).uri })
+            }
+            split.second
+        }
+        thread.setOnScrollChangeListener { _, _, _, _, _ -> updateJump() }
         updateComposer()
         updateThread()
 
@@ -222,7 +275,8 @@ internal class ChatScreen(
             addView(imageModeButton, LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)).apply { marginStart = dp(4) })
             addView(settings, LinearLayout.LayoutParams(dp(32), dp(34)))
             addView(View(context), LinearLayout.LayoutParams(0, 0, 1f))
-            addView(icon(R.drawable.ic_chat_mic, "语音输入", 16, 34).apply { isEnabled = false })
+            addView(cancelVoice)
+            addView(microphone)
             addView(attach)
             addView(send)
             addOnLayoutChangeListener { view, left, _, right, _, oldLeft, _, oldRight, _ ->
@@ -242,9 +296,10 @@ internal class ChatScreen(
         if (firstOpen) {
             firstOpen = false
             conversation = repository.selected()
+            restoreDraft()
         }
         loadHistory()
-        if (!sending && !modeChanging) loadThread()
+        if (!sending && !modeChanging) loadThread(keepPosition = turns.isNotEmpty())
     }
 
     fun pause() {
@@ -252,47 +307,57 @@ internal class ChatScreen(
         removeCallbacks(pollImages)
         removeCallbacks(refreshReply)
         stopWatching()
+        stopAudio()
+        cancelVoice()
     }
 
     fun addAttachments(files: List<Uri>) {
-        if (files.isEmpty() || uploading) return
+        if (files.isEmpty() || loading || sending || modeChanging) return
         val pictures = imageMode
         val count = if (pictures) draftPhotos.size else draftFiles.size
-        if (count + files.size > 8) {
+        if (count + files.size + pendingAttachments.size > 8) {
             feedback("每条消息最多添加 8 个附件")
             return
         }
-        uploading = true
-        feedback("正在添加附件…")
-        updateSend()
-        uploadNext(files.iterator(), pictures)
-    }
-
-    private fun uploadNext(files: Iterator<Uri>, pictures: Boolean) {
-        if (!files.hasNext()) {
-            finishUpload()
-            return
-        }
-        val uri = files.next()
-        if (pictures) {
-            request({ repository.uploadAsset(uri) }, {
-                draftPhotos.add(it)
-                updateAttachments()
-                uploadNext(files, pictures)
-            }, ::finishUpload)
-        } else {
-            request({ repository.uploadAttachment(uri) }, {
-                draftFiles.add(it)
-                updateAttachments()
-                uploadNext(files, pictures)
-            }, ::finishUpload)
+        for (uri in files) {
+            val entry = PendingAttachment(uri, repository.attachmentName(uri), pictures, nextUploadOrder++)
+            pendingAttachments.add(entry)
+            uploadAttachment(entry)
         }
     }
 
-    private fun finishUpload(error: String = "") {
-        uploading = false
-        feedback(error)
+    private fun uploadAttachment(entry: PendingAttachment) {
+        entry.active = true
+        entry.failure = null
+        feedback("")
         updateAttachments()
+        val failed: (String) -> Unit = { message ->
+            if (entry in pendingAttachments) {
+                entry.active = false
+                entry.failure = message
+                feedback(message)
+                updateAttachments()
+            }
+        }
+        if (entry.picture) {
+            request({ repository.uploadAsset(entry.uri) }, {
+                if (pendingAttachments.remove(entry)) {
+                    uploadOrders[it] = entry.order
+                    draftPhotos.add(it)
+                    draftPhotos.sortBy { asset -> uploadOrders[asset] ?: 0 }
+                }
+                updateAttachments()
+            }, failed)
+        } else {
+            request({ repository.uploadAttachment(entry.uri) }, {
+                if (pendingAttachments.remove(entry)) {
+                    uploadOrders[it.id] = entry.order
+                    draftFiles.add(it)
+                    draftFiles.sortBy { attachment -> uploadOrders[attachment.id] ?: 0 }
+                }
+                updateAttachments()
+            }, failed)
+        }
     }
 
     private fun updateAttachments() {
@@ -313,15 +378,145 @@ internal class ChatScreen(
                         updateAttachments()
                     })
                 } else {
-                    attachments.addView(chip(attachment.name + "  ×", "移除" + attachment.name) {
+                    fileCard(attachments, attachment.name, null, remove = {
                         draftFiles.removeAt(index)
                         updateAttachments()
                     })
                 }
             }
         }
+        for (entry in pendingAttachments) {
+            fileCard(attachments, entry.name, entry,
+                remove = { pendingAttachments.remove(entry); updateAttachments() })
+        }
+        uploading = pendingAttachments.any { it.active }
         attachmentStrip.visibility = if (attachments.childCount == 0) GONE else VISIBLE
         updateSend()
+    }
+
+    private fun fileCard(parent: LinearLayout, name: String, pending: PendingAttachment?,
+                         remove: (() -> Unit)? = null, open: ((View) -> Unit)? = null) {
+        val card = row().apply {
+            setPadding(dp(10), 0, dp(4), 0)
+            background = rounded(0xfff7f8fa.toInt(), 14, border)
+            layoutParams = LinearLayout.LayoutParams(dp(152), dp(54)).apply { marginEnd = dp(6) }
+            if (open != null) setOnClickListener { open(it) }
+        }
+        when {
+            pending?.active == true -> card.addView(ProgressBar(context).apply {
+                contentDescription = "正在添加附件"
+            }, LinearLayout.LayoutParams(dp(18), dp(18)))
+            pending?.failure != null -> card.addView(icon(R.drawable.ic_chat_regenerate, "重试上传", 16, 28) {
+                uploadAttachment(pending)
+            })
+            else -> card.addView(icon(android.R.drawable.ic_menu_save, "文件", 16, 24))
+        }
+        card.addView(label(name, 13).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(5), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (remove != null) {
+            card.addView(icon(android.R.drawable.ic_menu_close_clear_cancel, "移除$name", 14, 30, remove))
+        }
+        parent.addView(card)
+    }
+
+    private fun restoreDraft() {
+        restoringDraft = true
+        input.setText(repository.draft(conversation))
+        input.setSelection(input.length())
+        restoringDraft = false
+        drafts[conversation]?.let { (files, photos) ->
+            draftFiles.addAll(files)
+            draftPhotos.addAll(photos)
+        }
+    }
+
+    private fun voiceInput() {
+        val active = recording
+        if (active == null) {
+            requestingMicrophone = true
+            updateSend()
+            activity.requestChatMicrophone()
+            return
+        }
+        recording = null
+        active.stop()
+        removeCallbacks(voiceTimeout)
+        val request = ReplyStream("transcription")
+        transcription = request
+        val start = input.selectionStart.coerceAtLeast(0)
+        val end = input.selectionEnd.coerceAtLeast(start)
+        feedback("正在转写…")
+        updateSend()
+        request({
+            val file = active.write(context.cacheDir)
+            try {
+                repository.transcribe(file) { connection -> bind(request, connection) }
+            } finally {
+                file.delete()
+            }
+        }, { text ->
+            if (transcription === request) {
+                transcription = null
+                val rangeStart = start.coerceAtMost(input.length())
+                input.text?.replace(rangeStart, end.coerceAtMost(input.length()), text)
+                input.requestFocus()
+                input.setSelection((rangeStart + text.length).coerceAtMost(input.length()))
+                context.getSystemService(InputMethodManager::class.java).showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+                feedback(if (text.isBlank()) "未识别到文字" else "")
+                updateSend()
+            }
+        }, { message ->
+            if (transcription === request) {
+                transcription = null
+                feedback(message)
+                updateSend()
+            }
+        })
+    }
+
+    fun microphonePermission(granted: Boolean) {
+        if (!requestingMicrophone) return
+        requestingMicrophone = false
+        if (granted) {
+            try {
+                stopAudio()
+                recording = ChatRecording()
+                postDelayed(voiceTimeout, 112_000)
+                feedback("正在录音…")
+            } catch (_: RuntimeException) {
+                feedback("无法使用麦克风")
+            }
+        } else {
+            feedback("无法使用麦克风，请检查权限")
+        }
+        updateSend()
+    }
+
+    private fun bind(request: ReplyStream, connection: HttpURLConnection) {
+        request.connection = connection
+        if (request.cancelled.get()) {
+            connection.disconnect()
+            throw java.io.IOException("请求已取消")
+        }
+    }
+
+    private fun cancelVoice() {
+        val active = recording != null || transcription != null
+        recording?.stop()
+        recording = null
+        transcription?.let(::cancelStream)
+        transcription = null
+        removeCallbacks(voiceTimeout)
+        if (active) feedback("")
+        updateSend()
+    }
+
+    private fun cancelStream(request: ReplyStream) {
+        request.cancelled.set(true)
+        request.connection?.let(activity::disconnectChat)
     }
 
     private fun updateComposer() {
@@ -338,16 +533,21 @@ internal class ChatScreen(
 
     private fun updateSend() {
         val block = loading || sending || uploading || modeChanging
+        val voiceBusy = requestingMicrophone || recording != null || transcription != null
         val stopping = !imageMode && runningReply() != null
-        imageModeButton.isEnabled = !block
+        imageModeButton.isEnabled = !block && pendingAttachments.isEmpty() && !voiceBusy
         input.isEnabled = !loading && !sending
-        attach.isEnabled = !block
+        attach.isEnabled = !loading && !sending && !modeChanging
+        microphone.isEnabled = !loading && !sending && !requestingMicrophone && transcription == null
+        microphone.setImageResource(if (recording == null) R.drawable.ic_chat_mic else R.drawable.ic_chat_stop)
+        microphone.contentDescription = if (recording == null) "语音输入" else "结束录音"
+        cancelVoice.visibility = if (recording != null || transcription != null) VISIBLE else GONE
         send.contentDescription = if (imageMode) "生成图片" else if (stopping) "停止" else "发送"
         send.setImageResource(if (stopping) R.drawable.ic_chat_stop else R.drawable.ic_chat_send)
-        send.isEnabled = !block && when {
-            imageMode -> !imageBusy && input.text.isNotBlank()
+        send.isEnabled = !block && !voiceBusy && pendingAttachments.isEmpty() && when {
+            imageMode -> !imageBusy && !input.text.isNullOrBlank()
             stopping -> true
-            else -> input.text.isNotBlank() || draftFiles.isNotEmpty()
+            else -> !input.text.isNullOrBlank() || draftFiles.isNotEmpty()
         }
         send.background = pill(blue, 17)
         send.imageTintList = ColorStateList.valueOf(Color.WHITE)
@@ -371,7 +571,7 @@ internal class ChatScreen(
             val payload = identified(id + "/messages", body)
             request({ repository.send(id, payload) }, {
                 draftFiles.clear()
-                input.text.clear()
+                input.text?.clear()
                 sent()
             }, ::sendFailed)
         }
@@ -395,7 +595,7 @@ internal class ChatScreen(
                 imageBusy = submitted.pending
                 if (previous == null) {
                     draftPhotos.clear()
-                    input.text.clear()
+                    input.text?.clear()
                 } else {
                     val index = turns.indexOfFirst { it.image?.id == previous.id || it.imageVersions.any { version ->
                         version.id == previous.id
@@ -458,6 +658,9 @@ internal class ChatScreen(
     private fun selectConversation(selected: String?) {
         if (sending || uploading || modeChanging) return
         epoch++
+        cancelVoice()
+        stopAudio()
+        drafts[conversation] = draftFiles.toList() to draftPhotos.toList()
         stopWatching()
         removeCallbacks(pollImages)
         removeCallbacks(refreshReply)
@@ -467,6 +670,7 @@ internal class ChatScreen(
         imageVersions.clear()
         draftFiles.clear()
         draftPhotos.clear()
+        pendingAttachments.clear()
         messageCursor = null
         imageMode = false
         imageBusy = false
@@ -477,7 +681,7 @@ internal class ChatScreen(
         resolution = "1K"
         lastRequest = null
         loading = false
-        input.text.clear()
+        restoreDraft()
         feedback("")
         updateComposer()
         updateThread()
@@ -485,7 +689,7 @@ internal class ChatScreen(
         loadThread()
     }
 
-    private fun loadThread(keepPosition: Boolean = false) {
+    private fun loadThread(keepPosition: Boolean = false, anchor: Pair<String, Int>? = null, branchChanged: Boolean = false) {
         val id = conversation ?: return
         if (loading) return
         loading = true
@@ -497,7 +701,7 @@ internal class ChatScreen(
         }, { (page, state) ->
             val latestTurns = page.items.asReversed()
             val overlap = turns.indexOfFirst { old -> latestTurns.any { it.id == old.id } }
-            val earlier = if (overlap > 0) turns.take(overlap) else emptyList()
+            val earlier = if (!branchChanged && overlap > 0) turns.take(overlap) else emptyList()
             turns.clear()
             turns.addAll(earlier)
             turns.addAll(latestTurns)
@@ -508,6 +712,9 @@ internal class ChatScreen(
             feedback("")
             updateComposer()
             updateThread(scroll = !keepPosition)
+            anchor?.let { (id, offset) ->
+                thread.post { turnViews[id]?.let { thread.scrollTo(0, it.top - offset) } }
+            }
             watchReply()
             scheduleImages()
         }, {
@@ -660,15 +867,12 @@ internal class ChatScreen(
         val index = turns.indexOfFirst { it.reply?.id == reply.id }
         if (index == -1) return
         turns[index] = turns[index].copy(reply = reply)
+        val atEnd = nearEnd()
         if (reply.pending) {
-            val atEnd = !thread.canScrollVertically(1)
-            replyLabels[reply.id]?.apply {
-                text = replyText(reply)
-                setTextColor(replyColor(reply))
-            }
+            replyLabels[reply.id]?.let { renderReplyContent(it, reply) }
             if (atEnd) scrollToEnd()
         } else {
-            updateThread(scroll = true)
+            updateThread(scroll = atEnd)
         }
         updateSend()
     }
@@ -707,10 +911,14 @@ internal class ChatScreen(
         val offset = thread.scrollY
         messages.removeAllViews()
         replyLabels.clear()
+        turnViews.clear()
         messageCursor?.let { cursor ->
             messages.addView(chip("加载更早的消息", "加载更早的消息") { loadOlder(cursor) })
         }
         for (turn in turns) {
+            val marker = View(context)
+            turnViews[turn.id] = marker
+            messages.addView(marker, LinearLayout.LayoutParams(1, 0))
             val references = row().apply { gravity = Gravity.END }
             val shownImage = turn.imageVersions.find { it.id == imageVersions[turn.id] } ?: turn.image
             shownImage?.base?.let { id ->
@@ -721,7 +929,8 @@ internal class ChatScreen(
             }
             for (attachment in turn.attachments) {
                 val path = attachment.thumbnail
-                if (path == null) addBubble(attachment.name)
+                if (path == null) fileCard(references, attachment.name, null,
+                    open = { activity.downloadChatAttachment(attachment, it) })
                 else pictureChip(references, path, attachment.name, path.replace("variant=thumbnail", "variant=original"))
             }
             if (references.childCount > 0) {
@@ -733,27 +942,22 @@ internal class ChatScreen(
             if (shownImage != null) {
                 renderImageQuestion(turn, shownImage)
                 renderImage(shownImage)
-            } else if (turn.text.isNotEmpty()) {
-                addBubble(turn.text)
+            } else {
+                if (turn.text.isNotEmpty()) addBubble(turn.text)
+                renderQuestionActions(turn)
             }
             turn.reply?.let { renderReply(turn, it) }
         }
-        if (scroll) scrollToEnd() else thread.post { thread.scrollTo(0, offset) }
+        if (scroll) scrollToEnd() else thread.post { thread.scrollTo(0, offset); updateJump() }
     }
 
     private fun renderReply(turn: ChatTurn, reply: ChatReply) {
-        val response = label(replyText(reply), 16, replyColor(reply)).apply { setLineSpacing(dp(5).toFloat(), 1f) }
+        val response = column()
+        renderReplyContent(response, reply)
         replyLabels[reply.id] = response
         messages.addView(response, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(18) })
         if (reply.pending) return
         val actions = row()
-        if (reply.reasoningReceived && reply.status == "SUCCEEDED") {
-            actions.addView(icon(R.drawable.ic_chat_think, "已使用深度思考", 16, 36).apply {
-                isClickable = false
-                isFocusable = false
-                imageTintList = ColorStateList.valueOf(blue)
-            })
-        }
         if (reply.text.isNotBlank()) {
             val copy = icon(R.drawable.ic_chat_copy, "复制", 16, 36)
             copy.setOnClickListener {
@@ -763,19 +967,191 @@ internal class ChatScreen(
                 copy.postDelayed({ copy.setImageResource(R.drawable.ic_chat_copy) }, 1000)
             }
             actions.addView(copy)
+            actions.addView(icon(if (audio?.id == reply.id) R.drawable.ic_chat_stop else R.drawable.ic_chat_speaker,
+                if (audio?.id == reply.id) "停止朗读" else "朗读", 16, 36) { readAloud(reply) })
         }
         actions.addView(icon(R.drawable.ic_chat_regenerate, "重新生成", 16, 36) { retryReply(turn.id) })
+        if (reply.sources.isNotEmpty()) {
+            messages.addView(chip("${reply.sources.size} 个来源", "来源") { showSources(reply.sources) })
+        }
+        if (turn.replies.size > 1) {
+            val version = turn.replies.indexOfFirst { it.id == reply.id }
+            actions.addView(branchSwitcher(version, turn.replies.size, "回答版本") { index ->
+                chooseTurn(turn.id, turn.id, turn.replies[index].id)
+            }, 0)
+        }
+        if (reply.canContinue && turns.lastOrNull()?.id == turn.id) {
+            actions.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+            actions.addView(chip("继续生成", "继续生成") { continueReply(turn, reply) })
+        }
         messages.addView(actions)
     }
 
-    private fun replyText(reply: ChatReply) = reply.text.ifBlank {
+    private fun renderReplyContent(target: LinearLayout, reply: ChatReply) {
+        target.removeAllViews()
+        if (reply.reasoning.isNotBlank() || reply.steps.isNotEmpty()) {
+            val details = column().apply { setPadding(dp(10), dp(3), 0, dp(8)) }
+            val expanded = reply.id in reasoningOpen
+            val title = if (reply.reasoning.isNotBlank()) "深度思考" else "联网过程"
+            target.addView(label("$title ${if (expanded) "⌄" else "›"}", 13, muted).apply {
+                setPadding(0, dp(4), 0, dp(6))
+                setOnClickListener {
+                    if (expanded) reasoningOpen.remove(reply.id) else reasoningOpen.add(reply.id)
+                    renderReplyContent(target, reply)
+                }
+            })
+            if (expanded) {
+                if (reply.reasoning.isNotBlank()) {
+                    markdown.render(details, reply.reasoning)
+                }
+                reply.steps.forEach { details.addView(label(it, 13, muted)) }
+                target.addView(details)
+            }
+        }
+        if (reply.text.isNotBlank()) target.addView(column().apply { markdown.render(this, reply.text, reply.sources) })
+        if (reply.text.isBlank() || reply.status == "FAILED" || reply.status == "STOPPED" || reply.status == "INTERRUPTED") {
+            if (reply.pending) {
+                target.addView(row().apply {
+                    addView(ProgressBar(context), LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(8) })
+                    addView(label(replyText(reply), 13, replyColor(reply)))
+                })
+            } else {
+                target.addView(label(replyText(reply), 13, muted))
+            }
+        }
+    }
+
+    private fun renderQuestionActions(turn: ChatTurn) {
+        val actions = row().apply { gravity = Gravity.END }
+        if (turn.text.isNotBlank()) {
+            val copy = icon(R.drawable.ic_chat_copy, "复制提问", 16, 34)
+            copy.setOnClickListener {
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(null, turn.text))
+                copy.setImageResource(R.drawable.ic_chat_check)
+                copy.postDelayed({ copy.setImageResource(R.drawable.ic_chat_copy) }, 1000)
+            }
+            actions.addView(copy)
+        }
+        actions.addView(icon(R.drawable.ic_chat_edit, "编辑提问", 16, 34) { editQuestion(turn) })
+        if (turn.questionVersions.size > 1) {
+            val selected = turn.questionVersions.indexOfFirst { it.id == turn.id }
+            actions.addView(branchSwitcher(selected, turn.questionVersions.size, "提问版本") { index ->
+                chooseTurn(turn.id, turn.questionVersions[index].id, null)
+            })
+        }
+        messages.addView(actions)
+    }
+
+    private fun showSources(sources: List<ChatSource>) {
+        AlertDialog.Builder(context).setTitle("来源")
+            .setItems(sources.map { it.title.ifBlank { it.url } }.toTypedArray()) { _, index ->
+                val url = sources[index].url
+                if (url.startsWithHttp()) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    .onFailure { feedback("无法打开链接") }
+            }.setNegativeButton("关闭", null).show()
+    }
+
+    private fun branchSwitcher(index: Int, count: Int, title: String, choose: (Int) -> Unit) = row().apply {
+        addView(icon(R.drawable.ic_chat_chevron, "上一$title", 14, 28) { choose(index - 1) }.apply {
+            rotation = 180f
+            isEnabled = index > 0
+            alpha = if (isEnabled) 1f else 0.35f
+        })
+        addView(label("${index + 1}/$count", 14, muted))
+        addView(icon(R.drawable.ic_chat_chevron, "下一$title", 14, 28) { choose(index + 1) }.apply {
+            isEnabled = index < count - 1
+            alpha = if (isEnabled) 1f else 0.35f
+        })
+    }
+
+    private fun chooseTurn(previous: String, next: String, replyId: String?) {
+        turnChange(previous) {
+            repository.select(next, replyId)
+            next
+        }
+    }
+
+    private fun editQuestion(turn: ChatTurn) {
+        if (loading || sending || runningReply() != null) return
+        val editor = inputField(turn.text)
+        val dialog = AlertDialog.Builder(context).setTitle("编辑提问").setView(editor)
+            .setNegativeButton("取消", null).setPositiveButton("重新发送", null).show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val text = editor.text.toString().trim()
+            if (text.isBlank() && turn.attachments.isEmpty()) return@setOnClickListener
+            val body = JSONObject().put("text", text).put("editMessageId", turn.id)
+                .put("thinking", think.isSelected).put("search", search.isSelected)
+            dialog.dismiss()
+            turnChange(turn.id) { id ->
+                repository.send(id, identified("$id/edit/${turn.id}", body)).messageId
+            }
+        }
+    }
+
+    private fun inputField(value: String) = EditText(context).apply {
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        setText(value)
+        setSelection(length())
+        maxLines = 8
+    }
+
+    private fun turnChange(previous: String, action: (String) -> String) {
+        val id = conversation ?: return
+        if (loading || sending || runningReply() != null) return
+        stopAudio()
+        val offset = (turnViews[previous]?.top ?: thread.scrollY) - thread.scrollY
+        sending = true
+        updateSend()
+        request({ action(id) }, { next ->
+            sending = false
+            lastRequest = null
+            loadThread(keepPosition = true, anchor = next to offset, branchChanged = true)
+        }, ::sendFailed)
+    }
+
+    private fun continueReply(turn: ChatTurn, reply: ChatReply) {
+        turnChange(turn.id) {
+            repository.continueReply(reply.id, identified(reply.id + "/continue", JSONObject()))
+            turn.id
+        }
+    }
+
+    private fun readAloud(reply: ChatReply) {
+        val same = audio?.id == reply.id
+        stopAudio()
+        if (same) {
+            updateThread()
+            return
+        }
+        val playback = ReplyStream(reply.id)
+        audio = playback
+        updateThread()
+        request({
+            repository.audio(reply.id, { bind(playback, it) }) { input ->
+                playChatAudio(input) { playback.cancelled.get() }
+            }
+        }, { finishAudio(playback) }, { error -> finishAudio(playback, error) })
+    }
+
+    private fun stopAudio() {
+        audio?.let(::cancelStream)
+        audio = null
+    }
+
+    private fun finishAudio(playback: ReplyStream, error: String = "") {
+        if (audio !== playback) return
+        audio = null
+        if (error.isNotEmpty()) feedback(error)
+        updateThread()
+    }
+
+    private fun replyText(reply: ChatReply) =
         when (reply.status) {
             "STOPPED" -> "已停止"
             "FAILED" -> "回复生成失败"
             "INTERRUPTED" -> "回复已中断"
             else -> if (reply.reasoningReceived) "深度思考中…" else "等待回复…"
         }
-    }
 
     private fun replyColor(reply: ChatReply) = when {
         reply.text.isNotBlank() || !reply.pending -> ink
@@ -784,14 +1160,11 @@ internal class ChatScreen(
     }
 
     private fun retryReply(message: String) {
-        val id = conversation ?: return
-        if (sending || loading || runningReply() != null) return
-        sending = true
-        feedback("正在提交…")
-        updateSend()
-        val body = identified(id + "/" + message + "/replies", JSONObject()
-            .put("thinking", think.isSelected).put("search", search.isSelected))
-        request({ repository.retry(message, body) }, { sent() }, ::sendFailed)
+        turnChange(message) { id ->
+            val body = JSONObject().put("thinking", think.isSelected).put("search", search.isSelected)
+            repository.retry(message, identified("$id/$message/replies", body))
+            message
+        }
     }
 
     private fun renderImageQuestion(turn: ChatTurn, image: ChatImage) {
@@ -981,7 +1354,13 @@ internal class ChatScreen(
     }
 
     private fun scrollToEnd() {
-        thread.post { thread.scrollTo(0, messages.height) }
+        thread.post { thread.scrollTo(0, messages.height); updateJump() }
+    }
+
+    private fun nearEnd() = messages.height - thread.height - thread.scrollY < dp(54)
+
+    private fun updateJump() {
+        jump.visibility = if (conversation != null && !nearEnd()) VISIBLE else GONE
     }
 
     private fun addBubble(value: String) {

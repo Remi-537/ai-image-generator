@@ -1,5 +1,6 @@
 package com.kk.aiimagegeneratorbackend.service.impl;
 
+import java.io.InputStream;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
@@ -18,10 +19,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import tools.jackson.databind.json.JsonMapper;
+
 import com.kk.aiimagegeneratorbackend.chat.ChatEvents;
 import com.kk.aiimagegeneratorbackend.chat.ChatFailure;
 import com.kk.aiimagegeneratorbackend.chat.ChatFiles;
 import com.kk.aiimagegeneratorbackend.chat.ChatReplyWorker;
+import com.kk.aiimagegeneratorbackend.chat.ChatTimeline;
 import com.kk.aiimagegeneratorbackend.chat.DeepSeekChatClient;
 import com.kk.aiimagegeneratorbackend.mapper.ChatMapper;
 import com.kk.aiimagegeneratorbackend.model.Chat.Attachment;
@@ -55,17 +59,21 @@ public class ChatServiceImpl implements ChatService {
     private final ChatReplyWorker worker;
     private final ChatEvents stream;
     private final ChatImageService images;
+    private final ChatTimeline timeline;
+    private final JsonMapper json;
     private final TransactionTemplate transactions;
 
     public ChatServiceImpl(ChatMapper mapper, ChatFiles files, DeepSeekChatClient provider,
-                           ChatReplyWorker worker, ChatEvents stream, ChatImageService images,
-                           PlatformTransactionManager transactionManager) {
+                           ChatReplyWorker worker, ChatEvents stream, ChatImageService images, ChatTimeline timeline,
+                           JsonMapper json, PlatformTransactionManager transactionManager) {
         this.mapper = mapper;
         this.files = files;
         this.provider = provider;
         this.worker = worker;
         this.stream = stream;
         this.images = images;
+        this.timeline = timeline;
+        this.json = json;
         this.transactions = new TransactionTemplate(transactionManager);
     }
 
@@ -127,9 +135,11 @@ public class ChatServiceImpl implements ChatService {
         Long sequence = before == null ? null : positive(before);
         return transactions.execute(status -> {
             conversation(employeeId, conversationId);
-            List<Message> rows = mapper.messages(employeeId, conversationId, sequence, limit + 1);
+            ChatTimeline.Tree tree = timeline.load(employeeId, conversationId);
+            List<Message> rows = tree.path(tree.active()).stream()
+                    .filter(row -> sequence == null || row.sequence() < sequence).limit(limit + 1L).toList();
             String next = rows.size() > limit ? Long.toString(rows.get(limit - 1).sequence()) : null;
-            return new Page<>(rows.stream().limit(limit).map(this::view).toList(), next);
+            return new Page<>(rows.stream().limit(limit).map(row -> view(row, tree)).toList(), next);
         });
     }
 
@@ -141,7 +151,6 @@ public class ChatServiceImpl implements ChatService {
         boolean thinking = Boolean.TRUE.equals(request.thinking());
         boolean search = Boolean.TRUE.equals(request.search());
         List<String> attachmentIds = request.attachmentIds() == null ? List.of() : request.attachmentIds();
-        if (text.isEmpty() && attachmentIds.isEmpty()) throw bad("请输入消息或添加附件");
         if (text.length() > 32_000) throw bad("消息不能超过 32000 字符");
         if (attachmentIds.size() > 8 || new HashSet<>(attachmentIds).size() != attachmentIds.size()
                 || attachmentIds.stream().anyMatch(value -> value == null || value.isBlank())) {
@@ -150,26 +159,35 @@ public class ChatServiceImpl implements ChatService {
         return transactions.execute(status -> {
             lock(employeeId);
             Conversation chat = conversation(employeeId, conversationId);
+            ChatTimeline.Tree tree = timeline.load(employeeId, conversationId);
+            Message edited = tree.find(request.editMessageId());
+            if (request.editMessageId() != null && (edited == null || edited.activeReplyId() == null)) throw missing();
+            List<String> references = edited == null ? attachmentIds
+                    : mapper.attachments(employeeId, edited.id()).stream().map(Attachment::id).toList();
+            if (text.isEmpty() && references.isEmpty()) throw bad("请输入消息或添加附件");
             Reply existing = mapper.submitted(employeeId, requestId);
             if (existing != null) {
                 Message original = mapper.message(employeeId, existing.messageId());
                 if (existing.version() != 1 || !conversationId.equals(existing.conversationId())
                         || !text.equals(original.text()) || existing.thinking() != thinking
-                        || existing.search() != search || !attachmentIds.equals(mapper.attachments(employeeId,
-                        existing.messageId()).stream().map(Attachment::id).toList())) {
+                        || existing.search() != search || !references.equals(mapper.attachments(employeeId,
+                        existing.messageId()).stream().map(Attachment::id).toList())
+                        || !Objects.equals(request.editMessageId(), tree.links().get(original.id()).editSourceId())) {
                     throw requestConflict();
                 }
                 return submitted(existing);
             }
             provider.requireAvailable();
             checkIdle(chat.id());
-            for (String file : attachmentIds) attachmentRow(employeeId, file);
+            for (String file : references) attachmentRow(employeeId, file);
             long now = timestamp(chat);
             long sequence = mapper.lastSequence(chat.id()) + 1;
             Reply reply = pending(id(), chat.id(), employeeId, 1, requestId, thinking, search, now);
-            mapper.insertMessage(new Message(reply.messageId(), chat.id(), employeeId, sequence, text, reply.id(), now));
-            for (int index = 0; index < attachmentIds.size(); index++) {
-                mapper.linkAttachment(reply.messageId(), attachmentIds.get(index), index);
+            Message message = new Message(reply.messageId(), chat.id(), employeeId, sequence, text, reply.id(), now);
+            mapper.insertMessage(message);
+            timeline.append(tree, message, request.editMessageId());
+            for (int index = 0; index < references.size(); index++) {
+                mapper.linkAttachment(reply.messageId(), references.get(index), index);
             }
             mapper.insertReply(reply);
             if (sequence == 1 && DEFAULT_TITLE.equals(chat.title()) && !text.isBlank()) {
@@ -194,6 +212,7 @@ public class ChatServiceImpl implements ChatService {
             Reply existing = mapper.submitted(employeeId, requestId);
             if (existing != null) {
                 if (existing.version() <= 1 || !messageId.equals(existing.messageId())
+                        || !continuationSource(existing).isEmpty()
                         || request.thinking() != null && request.thinking() != existing.thinking()
                         || request.search() != null && request.search() != existing.search()) {
                     throw requestConflict();
@@ -203,6 +222,7 @@ public class ChatServiceImpl implements ChatService {
             provider.requireAvailable();
             Conversation context = conversation(employeeId, message.conversationId());
             checkIdle(context.id());
+            ChatTimeline.Tree tree = timeline.load(employeeId, context.id());
             Reply previous = reply(employeeId, message.activeReplyId());
             long now = timestamp(context);
             Reply retry = pending(messageId, context.id(), employeeId, mapper.lastVersion(messageId) + 1,
@@ -210,9 +230,68 @@ public class ChatServiceImpl implements ChatService {
                     Objects.requireNonNullElse(request.search(), previous.search()), now);
             mapper.insertReply(retry);
             mapper.selectReply(employeeId, messageId, retry.id());
+            timeline.choose(tree, message, retry.id());
             mapper.touch(employeeId, context.id(), now);
             return submitted(retry);
         });
+    }
+
+    @Override
+    public void select(String employeeId, String messageId, String replyId) {
+        transactions.executeWithoutResult(status -> {
+            lock(employeeId);
+            Message message = mapper.message(employeeId, messageId);
+            if (message == null || message.activeReplyId() == null) throw missing();
+            checkIdle(message.conversationId());
+            ChatTimeline.Tree tree = timeline.load(employeeId, message.conversationId());
+            if (replyId != null) {
+                Reply version = reply(employeeId, replyId);
+                if (!messageId.equals(version.messageId())) throw missing();
+                mapper.selectReply(employeeId, messageId, replyId);
+            }
+            timeline.choose(tree, message, replyId == null ? message.activeReplyId() : replyId);
+        });
+    }
+
+    @Override
+    public Submitted continueReply(String employeeId, String replyId, String requestId) {
+        String clientRequestId = requestId(requestId);
+        return transactions.execute(status -> {
+            lock(employeeId);
+            Reply previous = reply(employeeId, replyId);
+            Reply existing = mapper.submitted(employeeId, clientRequestId);
+            if (existing != null) {
+                if (!previous.id().equals(continuationSource(existing))) throw requestConflict();
+                return submitted(existing);
+            }
+            Conversation chat = conversation(employeeId, previous.conversationId());
+            checkIdle(chat.id());
+            ChatTimeline.Tree tree = timeline.load(employeeId, chat.id());
+            Message message = tree.find(previous.messageId());
+            if (message == null || !message.id().equals(tree.active()) || !replyId.equals(message.activeReplyId())
+                    || !stream.canContinue(previous)) throw bad("该回复目前无法续写");
+            provider.requireAvailable();
+            long now = timestamp(chat);
+            Reply next = pending(message.id(), chat.id(), employeeId, mapper.lastVersion(message.id()) + 1,
+                    clientRequestId, previous.thinking(), false, now);
+            mapper.insertReply(next);
+            mapper.seedReply(next.id(), previous.answer(),
+                    json.writeValueAsString(Map.of("continued_from", previous.id())));
+            mapper.selectReply(employeeId, message.id(), next.id());
+            mapper.touch(employeeId, chat.id(), now);
+            return submitted(next);
+        });
+    }
+
+    private String continuationSource(Reply row) {
+        return row.providerBlocks() == null ? "" : json.readTree(row.providerBlocks()).path("continued_from").asText("");
+    }
+
+    @Override
+    public InputStream readAloud(String employeeId, String replyId, String voice) {
+        Reply row = reply(employeeId, replyId);
+        if (row.answer().isBlank() || row.status().active()) throw bad("没有可朗读的回答");
+        return provider.readAloud(row.answer(), voice);
     }
 
     @Override
@@ -278,17 +357,18 @@ public class ChatServiceImpl implements ChatService {
         log.info("已清理对话附件 {}", attachment.id());
     }
 
-    private MessageView view(Message row) {
+    private MessageView view(Message row, ChatTimeline.Tree tree) {
         String employeeId = row.employeeId();
         if (row.activeReplyId() == null) {
             var versions = images.versions(employeeId, row.id());
             var active = versions.isEmpty() ? null : versions.get(0);
             return new MessageView(row.id(), row.sequence(), active == null ? row.text() : active.prompt(), List.of(),
-                    null, List.of(), row.createdAt(), active, versions);
+                    null, List.of(), row.createdAt(), active, versions, List.of());
         }
         return new MessageView(row.id(), row.sequence(), row.text(),
                 mapper.attachments(employeeId, row.id()).stream().map(this::view).toList(), row.activeReplyId(),
-                mapper.replies(employeeId, row.id()).stream().map(stream::view).toList(), row.createdAt(), null, List.of());
+                mapper.replies(employeeId, row.id()).stream().map(stream::view).toList(), row.createdAt(),
+                null, List.of(), tree.versions(row));
     }
 
     private ConversationView view(Conversation row) {

@@ -1,5 +1,6 @@
 package com.kk.aiimagegeneratorbackend.service;
 
+import java.io.InputStream;
 import java.util.Map;
 
 import org.springframework.web.multipart.MultipartFile;
@@ -30,6 +31,12 @@ public interface ChatService {
     Submitted send(String employeeId, String conversationId, Send request);
 
     Submitted retry(String employeeId, String messageId, Retry request);
+
+    Submitted continueReply(String employeeId, String replyId, String requestId);
+
+    void select(String employeeId, String messageId, String replyId);
+
+    InputStream readAloud(String employeeId, String replyId, String voice);
 
     SseEmitter events(String employeeId, String replyId, Runnable authorize);
 

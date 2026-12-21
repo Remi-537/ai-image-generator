@@ -173,7 +173,7 @@ class ChatIntegrationTests {
             assertTrue(events.stream().anyMatch(line -> line.startsWith("data:")
                     && line.contains("\"status\":\"RUNNING\"") && line.contains("\"reasoningReceived\":true")
                     && line.contains("\"text\":\"\"")));
-            assertFalse(events.stream().anyMatch(line -> line.contains("先搜索参考资料")));
+            assertTrue(events.stream().anyMatch(line -> line.contains("\"reasoning\":\"先搜索参考资料")));
         } finally {
             RELEASE_THINKING.countDown();
         }
@@ -181,6 +181,9 @@ class ChatIntegrationTests {
         assertEquals("可以选暖白纱。", completed.path("text").asText());
         assertTrue(completed.path("reasoningReceived").asBoolean());
         assertEquals("https://example.com/curtains", completed.path("sources").path(0).path("url").asText());
+        assertEquals("窗帘样式", completed.path("steps").path(0).path("query").asText());
+        exchange(request("/chat/replies/" + reply + "/audio", admin).GET().build(), 404);
+        assertEquals(4, exchange(request("/chat/replies/" + reply + "/audio", employee).GET().build(), 200).body().length);
         assertEquals(1, COMPLETIONS.get());
         JsonNode request = LAST_CHAT.get();
         assertEquals("deepseek-flash", request.path("model").asText());
@@ -227,6 +230,8 @@ class ChatIntegrationTests {
         assertTrue(context.path(1).path("server_tool_calls").isArray());
         assertFalse(LAST_CHAT.get().has("anthropic_version"));
 
+        verifyTextBranches(secondDevice, messages, message, ongoing.path("messageId").asText(), ongoingPath);
+
         json("DELETE", "/chat/conversations/" + chat, secondDevice, null, 204);
         json("GET", messages, secondDevice, null, 404);
         json("GET", "/chat/attachments/" + pictureId, secondDevice, null, 404);
@@ -254,6 +259,34 @@ class ChatIntegrationTests {
                 "displayName", "另一人", "password", "other-password"), 409);
         assertFalse(json("GET", "/employees", admin, null, 200).toString().contains(employeeId));
         assertEquals(1, database.queryForObject("SELECT COUNT(*) FROM chat_conversations WHERE id = ?", Integer.class, kept));
+    }
+
+    private void verifyTextBranches(String device, String messages, String original, String followUp, String stopped)
+            throws Exception {
+        String edited = json("POST", messages, device,
+                Map.of("clientRequestId", "edit-question", "text", "新的提问", "editMessageId", original), 202)
+                .path("messageId").asText();
+        awaitReply(messages, device, "SUCCEEDED");
+        JsonNode branch = json("GET", messages, device, null, 200).path("items");
+        assertEquals(1, branch.size());
+        assertEquals(edited, branch.path(0).path("id").asText());
+        assertEquals(2, branch.path(0).path("messageVersions").size());
+        assertEquals(2, branch.path(0).path("attachments").size());
+
+        json("PUT", "/chat/messages/" + original + "/selection", device, Map.of(), 204);
+        branch = json("GET", messages, device, null, 200).path("items");
+        assertEquals(2, branch.size());
+        assertEquals(followUp, branch.path(0).path("id").asText());
+        assertTrue(branch.path(0).path("replies").path(0).path("canContinue").asBoolean());
+        Map<String, String> body = Map.of("clientRequestId", "continue-stopped");
+        String continued = json("POST", stopped + "/continue", device, body, 202).path("replyId").asText();
+        JsonNode generated = awaitReply(messages, device, "SUCCEEDED");
+        assertEquals("保留这段 继续回答。", generated.path("text").asText());
+        assertEquals(continued, json("POST", stopped + "/continue", device, body, 202).path("replyId").asText());
+        json("POST", "/chat/messages/" + followUp + "/replies", device, body, 409);
+
+        json("PUT", "/chat/messages/" + edited + "/selection", device, Map.of(), 204);
+        assertEquals(edited, json("GET", messages, device, null, 200).path("items").path(0).path("id").asText());
     }
 
     private void checksImageTurns(String admin, String firstDevice, String secondDevice) throws Exception {
@@ -426,7 +459,28 @@ class ChatIntegrationTests {
                 answer(exchange, Map.of("id", "file-test-" + UPLOADS.incrementAndGet()));
             });
             server.createContext("/v1/tools/asr", exchange -> answer(exchange, Map.of("text", "窗纱用暖白色")));
+            server.createContext("/v1/tools/tts", exchange -> {
+                JsonNode request = JSON.readTree(exchange.getRequestBody());
+                assertEquals("pcm", request.path("format").asText());
+                try (exchange) {
+                    exchange.getResponseHeaders().set("Content-Type", "application/octet-stream");
+                    exchange.sendResponseHeaders(200, 4);
+                    exchange.getResponseBody().write(new byte[]{1, 0, 2, 0});
+                }
+            });
             server.createContext("/chat/completions", ChatIntegrationTests::stream);
+            server.createContext("/beta/chat/completions", exchange -> {
+                JsonNode request = JSON.readTree(exchange.getRequestBody());
+                JsonNode messages = request.path("messages");
+                assertEquals("保留这段", messages.path(messages.size() - 1).path("content").asText());
+                assertTrue(messages.path(messages.size() - 1).path("prefix").asBoolean());
+                try (exchange) {
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    exchange.sendResponseHeaders(200, 0);
+                    exchange.getResponseBody().write(event(Map.of("content", " 继续回答。"), "stop"));
+                    exchange.getResponseBody().write("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8));
+                }
+            });
             server.createContext("/api/v1/services/aigc/multimodal-generation/generation", exchange -> {
                 LAST_IMAGE.set(JSON.readTree(exchange.getRequestBody()));
                 IMAGES.incrementAndGet();
@@ -473,6 +527,11 @@ class ChatIntegrationTests {
                         List.of(Map.of("delta", Map.of(), "server_tool_event", Map.of("type", "step_reasoning_done", "step", 0)))))
                         + "\n\n").getBytes(StandardCharsets.UTF_8));
                 response.write(event(Map.of("reasoning_content", "需要选择透光材质"), null));
+                var call = Map.of("id", "search-test", "index", 0, "type", "deepseek_web_search",
+                        "action", Map.of("type", "search", "query", "窗帘样式"));
+                response.write(("data: " + JSON.writeValueAsString(Map.of("choices",
+                        List.of(Map.of("delta", Map.of(), "server_tool_event", Map.of("type", "call_completed",
+                                "step", 0, "call", call))))) + "\n\n").getBytes(StandardCharsets.UTF_8));
             }
             response.write(event(Map.of("content", stopped ? "保留这段" : "可以选"), null));
             response.flush();

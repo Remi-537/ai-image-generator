@@ -36,10 +36,17 @@ public final class Chat {
     public record Title(String title) {
     }
 
-    public record Send(String clientRequestId, String text, List<String> attachmentIds, Boolean thinking, Boolean search) {
+    public record Send(String clientRequestId, String text, List<String> attachmentIds, Boolean thinking, Boolean search,
+                       String editMessageId) {
     }
 
     public record Retry(String clientRequestId, Boolean thinking, Boolean search) {
+    }
+
+    public record Continue(String clientRequestId) {
+    }
+
+    public record Selection(String replyId) {
     }
 
     public record ConversationView(String id, String title, long updatedAt, Status latestStatus) {
@@ -50,11 +57,18 @@ public final class Chat {
 
     public record MessageView(String id, long sequence, String text, List<AttachmentView> attachments,
                               String activeReplyId, List<ReplyView> replies, long createdAt, ChatImage.View image,
-                              List<ChatImage.View> imageVersions) {
+                              List<ChatImage.View> imageVersions, List<MessageChoice> messageVersions) {
+    }
+
+    public record MessageChoice(String id, String text) {
     }
 
     public record ReplyView(String replyId, int version, Status status, String text, List<Source> sources,
-                            String errorCode, long revision, boolean thinking, boolean search, boolean reasoningReceived) {
+                            String errorCode, long revision, boolean thinking, boolean search, boolean reasoningReceived,
+                            String reasoning, List<ToolStep> steps, boolean canContinue) {
+    }
+
+    public record ToolStep(String type, String name, String query, String url) {
     }
 
     public record Source(String url, String title, int startIndex, int endIndex) {

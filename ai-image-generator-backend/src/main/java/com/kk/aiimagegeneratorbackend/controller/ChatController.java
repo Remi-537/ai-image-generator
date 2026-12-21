@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -23,13 +24,16 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 import com.kk.aiimagegeneratorbackend.model.Chat.AttachmentView;
+import com.kk.aiimagegeneratorbackend.model.Chat.Continue;
 import com.kk.aiimagegeneratorbackend.model.Chat.ConversationView;
 import com.kk.aiimagegeneratorbackend.model.Chat.MessageView;
 import com.kk.aiimagegeneratorbackend.model.Chat.Page;
 import com.kk.aiimagegeneratorbackend.model.Chat.ReplyView;
 import com.kk.aiimagegeneratorbackend.model.Chat.Retry;
+import com.kk.aiimagegeneratorbackend.model.Chat.Selection;
 import com.kk.aiimagegeneratorbackend.model.Chat.Send;
 import com.kk.aiimagegeneratorbackend.model.Chat.Submitted;
 import com.kk.aiimagegeneratorbackend.model.Chat.Title;
@@ -88,6 +92,30 @@ public class ChatController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     public Submitted retry(@PathVariable String id, @RequestBody Retry request) {
         return chat.retry(owner(), id, request);
+    }
+
+    @PutMapping("/messages/{id}/selection")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void select(@PathVariable String id, @RequestBody Selection selection) {
+        chat.select(owner(), id, selection.replyId());
+    }
+
+    @PostMapping("/replies/{id}/continue")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public Submitted continueReply(@PathVariable String id, @RequestBody Continue request) {
+        return chat.continueReply(owner(), id, request.clientRequestId());
+    }
+
+    @GetMapping("/replies/{id}/audio")
+    public ResponseEntity<StreamingResponseBody> audio(@PathVariable String id,
+                                                       @RequestParam(defaultValue = "stella") String voice) {
+        var audio = chat.readAloud(owner(), id, voice);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .body(output -> {
+                    try (audio) {
+                        audio.transferTo(output);
+                    }
+                });
     }
 
     @GetMapping(value = "/replies/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

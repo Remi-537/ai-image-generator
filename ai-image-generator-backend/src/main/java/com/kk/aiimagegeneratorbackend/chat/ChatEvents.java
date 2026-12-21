@@ -20,6 +20,8 @@ import com.kk.aiimagegeneratorbackend.mapper.ChatMapper;
 import com.kk.aiimagegeneratorbackend.model.Chat.Reply;
 import com.kk.aiimagegeneratorbackend.model.Chat.ReplyView;
 import com.kk.aiimagegeneratorbackend.model.Chat.Source;
+import com.kk.aiimagegeneratorbackend.model.Chat.Status;
+import com.kk.aiimagegeneratorbackend.model.Chat.ToolStep;
 
 @Component
 public class ChatEvents {
@@ -83,7 +85,8 @@ public class ChatEvents {
     }
 
     private void publishChange(SseEmitter emitter, ReplyView before, ReplyView after) throws IOException {
-        if (before.status() != after.status() || before.reasoningReceived() != after.reasoningReceived()) {
+        if (before.status() != after.status() || !before.reasoning().equals(after.reasoning())
+                || !before.steps().equals(after.steps()) || before.reasoningReceived() != after.reasoningReceived()) {
             send(emitter, "state", after);
         } else if (!before.sources().equals(after.sources())) {
             send(emitter, "sources", after);
@@ -97,7 +100,7 @@ public class ChatEvents {
     }
 
     public ReplyView view(Reply reply) {
-        JsonNode details = reply.providerBlocks() == null ? json.createObjectNode() : json.readTree(reply.providerBlocks());
+        JsonNode details = details(reply);
         List<Source> sources = new ArrayList<>();
         for (JsonNode annotation : details.path("annotations")) {
             JsonNode citation = annotation.path("url_citation");
@@ -107,10 +110,38 @@ public class ChatEvents {
                         citation.path("end_index").asInt(0)));
             }
         }
+        for (JsonNode result : details.path("tool_sources")) {
+            String url = result.path("url").asText("");
+            if (!url.isEmpty() && sources.stream().noneMatch(source -> source.url().equals(url))) {
+                sources.add(new Source(url, result.path("title").asText(""), 0, 0));
+            }
+        }
+        List<ToolStep> steps = new ArrayList<>();
+        for (JsonNode step : details.path("tool_steps")) {
+            steps.add(new ToolStep(step.path("type").asText(""), step.path("name").asText(""),
+                    step.path("query").asText(""), step.path("url").asText("")));
+        }
+        String reasoning = reply.thinking() ? details.path("visible_reasoning")
+                .asText(details.path("reasoning_content").asText("")) : "";
         return new ReplyView(reply.id(), reply.version(), reply.status(), reply.answer(),
                 sources, reply.errorCode(), reply.revision(),
                 reply.thinking(), reply.search(), reply.thinking()
-                        && (details.path("reasoning_received").asBoolean(false) || details.hasNonNull("reasoning_content")));
+                        && (details.path("reasoning_received").asBoolean(false) || !reasoning.isBlank()),
+                reasoning, steps, canContinue(reply, details));
+    }
+
+    public boolean canContinue(Reply reply) {
+        return canContinue(reply, details(reply));
+    }
+
+    private boolean canContinue(Reply reply, JsonNode details) {
+        return !reply.answer().isBlank() && (reply.status() == Status.STOPPED
+                || "length".equals(details.path("finish_reason").asText("")))
+                && details.path("tool_steps").isEmpty() && details.path("server_tool_calls").isEmpty();
+    }
+
+    private JsonNode details(Reply reply) {
+        return reply.providerBlocks() == null ? json.createObjectNode() : json.readTree(reply.providerBlocks());
     }
 
     private void send(SseEmitter emitter, String name, ReplyView reply) throws IOException {

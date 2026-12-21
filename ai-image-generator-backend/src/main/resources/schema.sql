@@ -134,3 +134,19 @@ CREATE TABLE IF NOT EXISTS chat_image_revisions (
     FOREIGN KEY (revision_message_id) REFERENCES chat_messages(id) ON DELETE CASCADE,
     FOREIGN KEY (root_message_id) REFERENCES chat_messages(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS chat_turn_links (
+    message_id VARCHAR(36) PRIMARY KEY,
+    conversation_id VARCHAR(36) NOT NULL,
+    parent_message_id VARCHAR(36),
+    parent_reply_id VARCHAR(36),
+    edit_source_id VARCHAR(36),
+    INDEX chat_turn_links_conversation (conversation_id),
+    FOREIGN KEY (message_id) REFERENCES chat_messages(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS chat_active_turns (
+    conversation_id VARCHAR(36) PRIMARY KEY,
+    message_id VARCHAR(36) NOT NULL,
+    FOREIGN KEY (conversation_id) REFERENCES chat_conversations(id) ON DELETE CASCADE
+);

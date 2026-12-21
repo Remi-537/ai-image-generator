@@ -40,4 +40,4 @@ chat:
 curtain:
   storage: ${CURTAIN_STORAGE:./data}
   provider-url: ${CURTAIN_PROVIDER_URL:https://maas.qianwenaiapi.com}
-  provider-key: ${DASHSCOPE_API_KEY:sk-5d9d3f754d5d45f7b6d60169e4f9afba}
+  provider-key: ${DASHSCOPE_API_KEY:}

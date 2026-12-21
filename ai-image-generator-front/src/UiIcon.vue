@@ -21,6 +21,10 @@ const paths = {
   send: 'M12 19V5m-6 6 6-6 6 6',
   stop: 'M8 8h8v8H8z',
   file: 'M6 3h8l4 4v14H6z M14 3v5h4 M9 13h6 M9 17h6',
+  image: 'M4 4h16v16H4z M4 17l5-5 4 4 2-2 5 4 M15 9h.01',
+  edit: 'M4 20h4L20 8l-4-4L4 16z M13 7l4 4',
+  download: 'M12 4v12m-4-4 4 4 4-4M5 17v3h14v-3',
+  settings: 'M4 7h16 M4 12h16 M4 17h16 M8 5v4 M15 10v4 M11 15v4',
 }
 
 defineProps<{ name: keyof typeof paths }>()

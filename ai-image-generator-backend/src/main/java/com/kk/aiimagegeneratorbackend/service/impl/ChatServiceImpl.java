@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -37,10 +38,12 @@ import com.kk.aiimagegeneratorbackend.model.Chat.Retry;
 import com.kk.aiimagegeneratorbackend.model.Chat.Send;
 import com.kk.aiimagegeneratorbackend.model.Chat.Status;
 import com.kk.aiimagegeneratorbackend.model.Chat.Submitted;
+import com.kk.aiimagegeneratorbackend.service.ChatImageService;
 import com.kk.aiimagegeneratorbackend.service.ChatService;
 
 @Slf4j
 @Service
+@ConditionalOnWebApplication
 public class ChatServiceImpl implements ChatService {
 
     private static final String DEFAULT_TITLE = "新对话";
@@ -51,15 +54,18 @@ public class ChatServiceImpl implements ChatService {
     private final DeepSeekChatClient provider;
     private final ChatReplyWorker worker;
     private final ChatEvents stream;
+    private final ChatImageService images;
     private final TransactionTemplate transactions;
 
     public ChatServiceImpl(ChatMapper mapper, ChatFiles files, DeepSeekChatClient provider,
-                           ChatReplyWorker worker, ChatEvents stream, PlatformTransactionManager transactionManager) {
+                           ChatReplyWorker worker, ChatEvents stream, ChatImageService images,
+                           PlatformTransactionManager transactionManager) {
         this.mapper = mapper;
         this.files = files;
         this.provider = provider;
         this.worker = worker;
         this.stream = stream;
+        this.images = images;
         this.transactions = new TransactionTemplate(transactionManager);
     }
 
@@ -274,9 +280,13 @@ public class ChatServiceImpl implements ChatService {
 
     private MessageView view(Message row) {
         String employeeId = row.employeeId();
+        if (row.activeReplyId() == null) {
+            return new MessageView(row.id(), row.sequence(), row.text(), List.of(), null, List.of(),
+                    row.createdAt(), images.message(employeeId, row.id()));
+        }
         return new MessageView(row.id(), row.sequence(), row.text(),
                 mapper.attachments(employeeId, row.id()).stream().map(this::view).toList(), row.activeReplyId(),
-                mapper.replies(employeeId, row.id()).stream().map(stream::view).toList(), row.createdAt());
+                mapper.replies(employeeId, row.id()).stream().map(stream::view).toList(), row.createdAt(), null);
     }
 
     private ConversationView view(Conversation row) {

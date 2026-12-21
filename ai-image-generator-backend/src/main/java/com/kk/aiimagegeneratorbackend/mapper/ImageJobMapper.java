@@ -24,6 +24,15 @@ public interface ImageJobMapper {
     @Update("ALTER TABLE image_jobs ADD COLUMN resolution VARCHAR(8) NOT NULL DEFAULT 'standard'")
     void addResolutionColumn();
 
+    @Select("""
+            SELECT IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = SCHEMA()
+            AND UPPER(TABLE_NAME) = 'IMAGE_JOBS' AND UPPER(COLUMN_NAME) = 'SCENE_ID'
+            """)
+    String sceneNullable();
+
+    @Update("ALTER TABLE image_jobs MODIFY COLUMN scene_id VARCHAR(36) NULL")
+    void allowEmptyScene();
+
     @Insert("""
             INSERT INTO image_jobs (id, employee_id, parent_id, scene_id, fabric_id, sheer_id,
                                     model, ratio, resolution, prompt, region, status, created_at, next_at)
@@ -39,7 +48,7 @@ public interface ImageJobMapper {
             <script>
             SELECT
             """ + FIELDS + """
-            FROM image_jobs WHERE employee_id = #{employeeId}
+            FROM image_jobs WHERE employee_id = #{employeeId} AND scene_id IS NOT NULL
             <if test="beforeId != null">
                 AND (created_at &lt; #{beforeAt} OR (created_at = #{beforeAt} AND id &lt; #{beforeId}))
             </if>
@@ -50,6 +59,7 @@ public interface ImageJobMapper {
 
     @Select("SELECT " + FIELDS + """
             FROM image_jobs WHERE status IN ('QUEUED', 'SAVING') AND next_at <= #{now}
+            AND (scene_id IS NOT NULL OR EXISTS (SELECT 1 FROM chat_image_turns WHERE job_id = image_jobs.id))
             ORDER BY next_at, id LIMIT 12
             """)
     List<ImageJob> due(long now);

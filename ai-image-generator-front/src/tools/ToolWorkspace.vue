@@ -7,7 +7,7 @@ import ChatTool from './ChatTool.vue'
 import curtainIcon from './icons/curtain.svg'
 import chatIcon from './icons/chat.svg'
 
-defineProps<{ request: ApiRequest }>()
+defineProps<{ request: ApiRequest; employeeId: string }>()
 const tool = ref<'curtain' | 'chat'>()
 </script>
 
@@ -23,7 +23,7 @@ const tool = ref<'curtain' | 'chat'>()
         </button>
       </div>
       <CurtainTool v-else-if="tool === 'curtain'" :request="request" @back="tool = undefined" />
-      <ChatTool v-else :request="request" @back="tool = undefined" />
+      <ChatTool v-else :request="request" :employee-id="employeeId" @back="tool = undefined" />
     </Transition>
   </main>
 </template>

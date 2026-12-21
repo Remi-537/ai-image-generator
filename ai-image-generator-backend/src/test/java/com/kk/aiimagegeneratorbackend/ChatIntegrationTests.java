@@ -59,6 +59,8 @@ class ChatIntegrationTests {
     private static final AtomicInteger UPLOADS = new AtomicInteger();
     private static final AtomicInteger COMPLETIONS = new AtomicInteger();
     private static final AtomicReference<JsonNode> LAST_CHAT = new AtomicReference<>();
+    private static final AtomicReference<JsonNode> LAST_IMAGE = new AtomicReference<>();
+    private static final AtomicInteger IMAGES = new AtomicInteger();
     private static final AtomicReference<String> LAST_UPLOAD = new AtomicReference<>();
     private static final AtomicReference<String> AUTHORIZATION = new AtomicReference<>();
     private static final AtomicReference<String> BETA_HEADER = new AtomicReference<>();
@@ -82,11 +84,14 @@ class ChatIntegrationTests {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) throws IOException {
         String schema = new ClassPathResource("schema.sql").getContentAsString(StandardCharsets.UTF_8)
-                .replaceAll("(?im)^\\h*(?:CREATE DATABASE|USE)\\h+[^;]+;\\h*(?:\\R|$)", "");
+                .replaceAll("(?im)^\\h*(?:CREATE DATABASE|USE)\\h+[^;]+;\\h*(?:\\R|$)", "")
+                .replace("scene_id VARCHAR(36),", "scene_id VARCHAR(36) NOT NULL,");
         Path sql = Files.writeString(storage.resolve("schema-chat-test.sql"), schema);
         registry.add("spring.sql.init.schema-locations", () -> sql.toUri().toString());
         registry.add("curtain.storage", storage::toString);
         registry.add("chat.deepseek-url", () -> "http://127.0.0.1:" + PROVIDER.getAddress().getPort());
+        registry.add("curtain.provider-url", () -> "http://127.0.0.1:" + PROVIDER.getAddress().getPort());
+        registry.add("curtain.provider-key", () -> "qwen-test-key");
     }
 
     @AfterAll
@@ -218,6 +223,7 @@ class ChatIntegrationTests {
         json("POST", "/session", null, Map.of("username", "chat-employee", "password", "employee-password"), 401);
         String renamed = login("renamed-employee", "employee-password");
         json("GET", "/chat/conversations/" + kept + "/messages", renamed, null, 200);
+        checksImageTurns(admin, renamed, login("renamed-employee", "employee-password"));
         json("DELETE", employeePath, renamed, null, 403);
         json("DELETE", employeePath, admin, null, 204);
         json("GET", employeePath, admin, null, 404);
@@ -227,6 +233,95 @@ class ChatIntegrationTests {
                 "displayName", "另一人", "password", "other-password"), 409);
         assertFalse(json("GET", "/employees", admin, null, 200).toString().contains(employeeId));
         assertEquals(1, database.queryForObject("SELECT COUNT(*) FROM chat_conversations WHERE id = ?", Integer.class, kept));
+    }
+
+    private void checksImageTurns(String admin, String firstDevice, String secondDevice) throws Exception {
+        String chat = json("POST", "/chat/conversations", firstDevice, Map.of(), 201).path("id").asText();
+        String path = "/chat/conversations/" + chat;
+        String context = path + "/image-context";
+        assertEquals("chat", json("GET", context, firstDevice, null, 200).path("mode").asText());
+        json("PUT", path + "/image-mode", firstDevice, Map.of("mode", "image"), 204);
+        assertEquals("image", json("GET", context, secondDevice, null, 200).path("mode").asText());
+        json("GET", context, admin, null, 404);
+
+        String asset = upload("/assets", firstDevice, "客厅.png", "image/png", png(), 201).path("id").asText();
+        Map<String, ?> initial = Map.of("clientRequestId", "image-one", "text", "给客厅照片换灰色布帘",
+                "assetIds", List.of(asset), "ratio", "4:3", "resolution", "1K");
+        String first = json("POST", path + "/images", firstDevice, initial, 202).path("jobId").asText();
+        assertEquals(first, json("POST", path + "/images", secondDevice, initial, 202).path("jobId").asText());
+        json("POST", path + "/images", firstDevice, Map.of("clientRequestId", "image-one", "text", "不同提示词"), 409);
+        JsonNode completed = awaitImage(first, secondDevice, "COMPLETED");
+        assertEquals("优化后：给客厅照片换灰色布帘", completed.path("rewrittenPrompt").asText());
+        assertTrue(completed.path("baseJobId").isNull());
+        JsonNode originalInput = LAST_IMAGE.get().path("input").path("messages").path(0).path("content");
+        assertEquals(2, originalInput.size());
+        assertEquals("1180*885", LAST_IMAGE.get().path("parameters").path("size").asText());
+        assertEquals(1, IMAGES.get());
+
+        String next = json("POST", path + "/images", secondDevice,
+                Map.of("clientRequestId", "image-next", "text", "布帘打开一半"), 202).path("jobId").asText();
+        JsonNode nextImage = awaitImage(next, firstDevice, "COMPLETED");
+        assertEquals(first, nextImage.path("baseJobId").asText());
+        assertTrue(nextImage.path("assetIds").isEmpty());
+        assertFalse(originalInput.path(0).equals(LAST_IMAGE.get().path("input").path("messages").path(0).path("content").path(0)));
+
+        String edit = json("POST", path + "/images", secondDevice, Map.of("clientRequestId", "image-edit",
+                "text", "给客厅照片换米白色布帘", "editJobId", first), 202).path("jobId").asText();
+        JsonNode editImage = awaitImage(edit, firstDevice, "COMPLETED");
+        assertEquals(asset, editImage.path("assetIds").path(0).asText());
+        assertTrue(editImage.path("baseJobId").isNull());
+        assertEquals(originalInput.path(0), LAST_IMAGE.get().path("input").path("messages").path(0).path("content").path(0));
+        assertEquals(edit, json("GET", context, secondDevice, null, 200).path("latestJobId").asText());
+        JsonNode timeline = json("GET", path + "/messages", secondDevice, null, 200).path("items");
+        assertEquals(3, timeline.size());
+        assertEquals(first, timeline.path(2).path("image").path("jobId").asText());
+        assertEquals(next, timeline.path(1).path("image").path("jobId").asText());
+        assertEquals("给客厅照片换灰色布帘", timeline.path(2).path("text").asText());
+        assertArrayEquals(png(416, 320),
+                exchange(request("/chat/images/" + edit + "/original", secondDevice).GET().build(), 200).body());
+        json("GET", "/chat/images/" + edit + "/thumbnail", admin, null, 404);
+        json("GET", "/jobs/" + edit, firstDevice, null, 404);
+        assertTrue(json("GET", "/jobs", firstDevice, null, 200).isEmpty());
+
+        String newChat = json("POST", "/chat/conversations", firstDevice, Map.of(), 201).path("id").asText();
+        String newPath = "/chat/conversations/" + newChat;
+        JsonNode empty = json("GET", newPath + "/image-context", secondDevice, null, 200);
+        assertEquals("chat", empty.path("mode").asText());
+        assertTrue(empty.path("latestJobId").isNull());
+        json("POST", newPath + "/images", firstDevice, Map.of("clientRequestId", "other-image",
+                "text", "修改上一张图", "baseJobId", edit), 404);
+        String pure = json("POST", newPath + "/images", firstDevice, Map.of("clientRequestId", "pure-image",
+                "text", "画一张蓝色窗帘"), 202).path("jobId").asText();
+        awaitImage(pure, secondDevice, "COMPLETED");
+        JsonNode pureInput = LAST_IMAGE.get().path("input").path("messages").path(0).path("content");
+        assertEquals(1, pureInput.size());
+        assertEquals("优化后：画一张蓝色窗帘", pureInput.path(0).path("text").asText());
+
+        String failed = json("POST", newPath + "/images", firstDevice, Map.of("clientRequestId", "failed-image",
+                "text", "模拟改写失败"), 202).path("jobId").asText();
+        assertEquals("提示词优化失败，请重试", awaitImage(failed, firstDevice, "FAILED").path("error").asText());
+        assertEquals(4, IMAGES.get());
+        json("PUT", newPath + "/image-mode", secondDevice, Map.of("mode", "chat"), 204);
+        assertEquals("chat", json("GET", newPath + "/image-context", firstDevice, null, 200).path("mode").asText());
+        json("POST", newPath + "/messages", secondDevice, Map.of("clientRequestId", "text-after-images",
+                "text", "接下来聊窗帘搭配"), 202);
+        awaitReply(newPath + "/messages", firstDevice, "SUCCEEDED");
+        assertEquals(1, LAST_CHAT.get().path("messages").size());
+        assertEquals("接下来聊窗帘搭配", LAST_CHAT.get().path("messages").path(0).path("content").asText());
+        json("DELETE", path, firstDevice, null, 204);
+        json("GET", "/chat/images/" + edit + "/preview", firstDevice, null, 404);
+    }
+
+    private JsonNode awaitImage(String id, String cookie, String status) throws Exception {
+        long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        JsonNode image;
+        do {
+            image = json("GET", "/chat/images/" + id, cookie, null, 200);
+            if (status.equals(image.path("status").asText())) return image;
+            if ("FAILED".equals(image.path("status").asText())) break;
+            Thread.sleep(250);
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError("图片任务未达到状态 " + status + "，实际为 " + image);
     }
 
     private JsonNode awaitReply(String path, String token, String status, String... text) throws Exception {
@@ -297,6 +392,20 @@ class ChatIntegrationTests {
             });
             server.createContext("/v1/tools/asr", exchange -> answer(exchange, Map.of("text", "窗纱用暖白色")));
             server.createContext("/chat/completions", ChatIntegrationTests::stream);
+            server.createContext("/api/v1/services/aigc/multimodal-generation/generation", exchange -> {
+                LAST_IMAGE.set(JSON.readTree(exchange.getRequestBody()));
+                IMAGES.incrementAndGet();
+                String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/test-image.png";
+                answer(exchange, Map.of("output", Map.of("choices",
+                        List.of(Map.of("message", Map.of("content", List.of(Map.of("image", url))))))));
+            });
+            server.createContext("/test-image.png", exchange -> {
+                byte[] data = png(416, 320);
+                try (exchange) {
+                    exchange.sendResponseHeaders(200, data.length);
+                    exchange.getResponseBody().write(data);
+                }
+            });
             server.start();
             return server;
         } catch (IOException exception) {
@@ -305,10 +414,16 @@ class ChatIntegrationTests {
     }
 
     private static void stream(HttpExchange exchange) throws IOException {
+        JsonNode request = JSON.readTree(exchange.getRequestBody());
+        if (!request.path("stream").asBoolean()) {
+            String text = JSON.readTree(request.path("messages").path(1).path("content").asText()).path("用户要求").asText();
+            String content = "模拟改写失败".equals(text) ? "{}" : JSON.writeValueAsString(Map.of("prompt", "优化后：" + text));
+            answer(exchange, Map.of("choices", List.of(Map.of("finish_reason", "stop", "message", Map.of("content", content)))));
+            return;
+        }
         COMPLETIONS.incrementAndGet();
         AUTHORIZATION.set(exchange.getRequestHeaders().getFirst("Authorization"));
         BETA_HEADER.set(exchange.getRequestHeaders().getFirst("anthropic-beta"));
-        JsonNode request = JSON.readTree(exchange.getRequestBody());
         LAST_CHAT.set(request);
         boolean stopped = request.toString().contains("测试停止");
         exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
@@ -349,8 +464,12 @@ class ChatIntegrationTests {
     }
 
     private static byte[] png() throws IOException {
+        return png(500, 250);
+    }
+
+    private static byte[] png(int width, int height) throws IOException {
         var output = new ByteArrayOutputStream();
-        ImageIO.write(new BufferedImage(500, 250, BufferedImage.TYPE_INT_RGB), "png", output);
+        ImageIO.write(new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB), "png", output);
         return output.toByteArray();
     }
 

@@ -13,6 +13,12 @@ Android 使用原生页面，移动端布局、控件和图标参考 DeepSeek �
 
 聊天流式回答优先采用 SSE，客户端展示增量，返回应用后以服务端快照恢复。仅轮询可以复用窗帘任务的模式，但短轮询会使回答成批跳出，间隔太短又会增加请求。WebSocket 适合持续双向会话，本工具只需要上传后接收回答，首版采用 REST 与 SSE 即可。
 
+### 对话图片生成
+
+[chat-demo v0.1.4](https://github.com/deepseek-ai/chat-demo/tree/cdf9617)（MIT）提供已上线的会话历史、附件和输入栏交互。保留现有 Vue 输入栏，参考[豆包网页版](https://www.doubao.com/chat/)的独立图片生成入口。图片链路沿用本项目的后台任务、千问和本地图片存储，原生会话继续使用已有界面。
+
+图片消息关联原提示词、本次改写、参考素材及任务。发送新指令时可引用本会话已完成的图片。编辑旧提示词时从旧请求复制参考素材与底图，生成一条新的图片消息。退出页面后任务继续，任务进度通过同一会话的图片接口查询。
+
 ## 后端分层
 
 - `ChatController` 接收 REST、multipart 和 SSE 请求。调用现有 `EmployeeService.authenticate(authorization)` 获取员工 ID，沿用登录、停用和改密机制。

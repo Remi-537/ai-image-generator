@@ -49,7 +49,7 @@ public final class Chat {
     }
 
     public record MessageView(String id, long sequence, String text, List<AttachmentView> attachments,
-                              String activeReplyId, List<ReplyView> replies, long createdAt) {
+                              String activeReplyId, List<ReplyView> replies, long createdAt, ChatImage.View image) {
     }
 
     public record ReplyView(String replyId, int version, Status status, String text, List<Source> sources,

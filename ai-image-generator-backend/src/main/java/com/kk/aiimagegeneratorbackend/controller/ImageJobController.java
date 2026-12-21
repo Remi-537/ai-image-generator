@@ -81,7 +81,7 @@ public class ImageJobController {
         return employees.authenticate().id();
     }
 
-    private ResponseEntity<FileSystemResource> image(ImageFile image, String filename) throws IOException {
+    static ResponseEntity<FileSystemResource> image(ImageFile image, String filename) throws IOException {
         FileSystemResource resource = new FileSystemResource(image.path());
         var response = ResponseEntity.ok().contentType(image.type()).contentLength(resource.contentLength())
                 .varyBy(HttpHeaders.COOKIE)

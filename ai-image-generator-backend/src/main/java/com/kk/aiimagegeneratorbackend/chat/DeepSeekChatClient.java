@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -132,6 +133,38 @@ public class DeepSeekChatClient {
             throw interrupted();
         } catch (IOException exception) {
             throw unavailable();
+        } catch (JacksonException exception) {
+            throw protocol();
+        }
+    }
+
+    public String rewriteImagePrompt(String text, boolean hasBase, int referenceCount) {
+        String instructions = """
+                你负责将用户的图片生成要求改写为可直接交给图像模型的中文提示词。
+                保留用户指定的主体、品牌文字、材质、颜色、数量、否定要求和画面约束。
+                用户要求编辑已有成图或参考照片时，仅调整指定内容，保留其余构图、物体和光线。
+                输入中会说明图片用途，按照顺序引用图片。未看到图片像素，不推断图中的内容。
+                不添加与需求无关的物体、人物或文字。直接描述生成或编辑目标。
+                只返回 JSON 对象，格式为 {"prompt":"改写后的中文提示词"}。
+                """;
+        var input = Map.of(
+                "model", "deepseek-flash",
+                "stream", false,
+                "thinking", Map.of("type", "disabled"),
+                "response_format", Map.of("type", "json_object"),
+                "messages", List.of(Map.of("role", "system", "content", instructions),
+                        Map.of("role", "user", "content", json.writeValueAsString(Map.of(
+                                "用户要求", text, "首图为已有成图", hasBase, "附加参考图片数量", referenceCount)))));
+        HttpRequest request = request("/chat/completions").timeout(Duration.ofSeconds(45))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(input))).build();
+        JsonNode choice = object(request).path("choices").path(0);
+        try {
+            String content = choice.path("message").path("content").asText("");
+            if (!"stop".equals(choice.path("finish_reason").asText()) || content.isBlank()) throw protocol();
+            String prompt = json.readTree(content).path("prompt").asText("").strip();
+            if (prompt.isEmpty() || prompt.length() > 1600) throw protocol();
+            return prompt;
         } catch (JacksonException exception) {
             throw protocol();
         }

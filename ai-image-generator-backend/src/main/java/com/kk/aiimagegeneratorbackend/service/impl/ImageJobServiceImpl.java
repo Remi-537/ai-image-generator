@@ -25,12 +25,16 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import com.kk.aiimagegeneratorbackend.chat.ChatFailure;
+import com.kk.aiimagegeneratorbackend.chat.DeepSeekChatClient;
 import com.kk.aiimagegeneratorbackend.image.ImageFiles;
 import com.kk.aiimagegeneratorbackend.image.ImageFiles.ImageFile;
 import com.kk.aiimagegeneratorbackend.image.ImageFiles.Size;
 import com.kk.aiimagegeneratorbackend.image.ImageProvider;
+import com.kk.aiimagegeneratorbackend.mapper.ChatImageMapper;
 import com.kk.aiimagegeneratorbackend.mapper.ImageJobMapper;
 import com.kk.aiimagegeneratorbackend.model.ImageJob;
 import com.kk.aiimagegeneratorbackend.model.ImageJob.Region;
@@ -52,22 +56,27 @@ public class ImageJobServiceImpl implements ImageJobService {
     private static final Set<String> RESOLUTIONS = Set.of("1K", "2K", "standard", "high");
 
     private final ImageJobMapper mapper;
+    private final ChatImageMapper chatImages;
     private final ImageFiles files;
     private final ImageProvider provider;
+    private final DeepSeekChatClient deepSeek;
     private final ObjectMapper json;
     private final ExecutorService workers = Executors.newFixedThreadPool(WORKERS);
     private final Set<String> working = ConcurrentHashMap.newKeySet();
     private volatile boolean ready;
 
-    public ImageJobServiceImpl(ImageJobMapper mapper, ImageFiles files, ImageProvider provider, ObjectMapper json) {
+    public ImageJobServiceImpl(ImageJobMapper mapper, ChatImageMapper chatImages, ImageFiles files,
+                               ImageProvider provider, DeepSeekChatClient deepSeek, ObjectMapper json) {
         this.mapper = mapper;
+        this.chatImages = chatImages;
         this.files = files;
         this.provider = provider;
+        this.deepSeek = deepSeek;
         this.json = json;
     }
 
     @PostConstruct
-    void migrateResolution() {
+    void migrateImageJobs() {
         try {
             mapper.checkResolutionColumn();
         } catch (BadSqlGrammarException exception) {
@@ -75,6 +84,9 @@ public class ImageJobServiceImpl implements ImageJobService {
                 throw exception;
             }
             mapper.addResolutionColumn();
+        }
+        if ("NO".equals(mapper.sceneNullable())) {
+            mapper.allowEmptyScene();
         }
     }
 
@@ -124,9 +136,7 @@ public class ImageJobServiceImpl implements ImageJobService {
 
     @Override
     public View create(String employeeId, Request request) {
-        if (!provider.configured()) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "服务端尚未配置图片生成服务");
-        }
+        requireProvider();
         String parentId = request.parentId();
         ImageJob parent = parentId == null ? null : find(employeeId, parentId);
         String sceneId = request.sceneId();
@@ -179,6 +189,23 @@ public class ImageJobServiceImpl implements ImageJobService {
     }
 
     @Override
+    public void queueChatImage(String employeeId, String jobId, String baseId, String ratio, String resolution, String prompt) {
+        requireProvider();
+        deepSeek.requireAvailable();
+        if (!RATIOS.contains(ratio)) throw bad("所选画幅不受支持");
+        if (!Set.of("1K", "2K").contains(resolution)) throw bad("所选分辨率不受支持");
+        long time = now();
+        mapper.insert(new ImageJob(jobId, employeeId, baseId, null, null, null, MODEL, ratio, resolution,
+                prompt, null, "QUEUED", null, null, time, time));
+    }
+
+    private void requireProvider() {
+        if (!provider.configured()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "服务端尚未配置图片生成服务");
+        }
+    }
+
+    @Override
     public List<View> history(String employeeId, String before) {
         ImageJob cursor = before == null ? null : find(employeeId, before);
         return mapper.history(employeeId, cursor == null ? null : cursor.createdAt(), before)
@@ -228,12 +255,41 @@ public class ImageJobServiceImpl implements ImageJobService {
             return;
         }
         log.info("提交图片任务 {}，模型 {}", job.id(), MODEL);
+        if (job.sceneId() == null) {
+            submitChatImage(job);
+            return;
+        }
         List<ImageFile> images = new ArrayList<>();
         images.add(job.parentId() == null ? files.upload(job.employeeId(), job.sceneId())
                 : files.result(job.employeeId(), job.parentId(), "preview"));
         Region region = region(job);
         String prompt = prompt(job, images, region);
         String size = dimensions(job.ratio(), job.resolution(), files.size(images.get(0)));
+        mapper.saving(job.id(), provider.generateQwen(images, prompt, size), now());
+    }
+
+    private void submitChatImage(ImageJob job) throws IOException {
+        var turn = chatImages.job(job.employeeId(), job.id());
+        if (turn == null) return;
+        List<String> assetIds = json.readValue(turn.assetIds(), new TypeReference<>() {});
+        var images = new ArrayList<ImageFile>();
+        if (job.parentId() != null) {
+            images.add(files.result(job.employeeId(), job.parentId(), "preview"));
+        }
+        for (String assetId : assetIds) {
+            images.add(files.upload(job.employeeId(), assetId));
+        }
+        String prompt;
+        try {
+            prompt = deepSeek.rewriteImagePrompt(job.prompt(), job.parentId() != null, assetIds.size());
+        } catch (ChatFailure exception) {
+            mapper.fail(job.id(), "提示词优化失败，请重试");
+            log.warn("对话图片任务 {} 改写失败，错误码 {}", job.id(), exception.code());
+            return;
+        }
+        if (chatImages.rewrite(job.id(), prompt) == 0) return;
+        Size original = images.isEmpty() ? new Size(1024, 1024) : files.size(images.get(0));
+        String size = dimensions(job.ratio(), job.resolution(), original);
         mapper.saving(job.id(), provider.generateQwen(images, prompt, size), now());
     }
 
@@ -321,7 +377,7 @@ public class ImageJobServiceImpl implements ImageJobService {
 
     private ImageJob find(String employeeId, String id) {
         ImageJob job = mapper.find(employeeId, id);
-        if (job == null) {
+        if (job == null || job.sceneId() == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "方案不存在");
         }
         return job;

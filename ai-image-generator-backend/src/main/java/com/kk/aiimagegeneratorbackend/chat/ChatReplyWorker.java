@@ -131,6 +131,7 @@ public class ChatReplyWorker {
         List<Map<String, Object>> messages = new ArrayList<>();
         Map<String, String> fileIds = new LinkedHashMap<>();
         for (Message message : history) {
+            if (message.activeReplyId() == null) continue;
             Reply previous = mapper.reply(reply.employeeId(), message.activeReplyId());
             if (previous == null || previous.status() != Status.SUCCEEDED) continue;
             messages.add(user(message, run, fileIds));

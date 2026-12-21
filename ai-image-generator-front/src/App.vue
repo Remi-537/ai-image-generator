@@ -287,7 +287,7 @@ onMounted(async () => {
     </main>
     <div v-else class="app-content">
       <p v-if="error" class="app-error error" role="alert">{{ error }}</p>
-      <ToolWorkspace :key="toolHome" :request="request" />
+      <ToolWorkspace :key="toolHome" :request="request" :employee-id="session.id" />
     </div>
     <dialog ref="modal" aria-labelledby="dialog-title" @cancel="busy && $event.preventDefault()">
       <h2 id="dialog-title">{{ dialogTitle }}</h2>

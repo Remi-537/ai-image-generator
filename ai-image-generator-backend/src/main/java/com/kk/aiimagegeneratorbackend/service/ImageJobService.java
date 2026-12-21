@@ -15,6 +15,8 @@ public interface ImageJobService {
 
     View create(String employeeId, Request request);
 
+    void queueChatImage(String employeeId, String jobId, String baseId, String ratio, String resolution, String prompt);
+
     List<View> history(String employeeId, String before);
 
     View detail(String employeeId, String id);

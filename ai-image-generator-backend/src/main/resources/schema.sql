@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS image_jobs (
     id VARCHAR(36) PRIMARY KEY,
     employee_id VARCHAR(36) NOT NULL,
     parent_id VARCHAR(36),
-    scene_id VARCHAR(36) NOT NULL,
+    scene_id VARCHAR(36),
     fabric_id VARCHAR(36),
     sheer_id VARCHAR(36),
     model VARCHAR(12) NOT NULL,
@@ -104,4 +104,25 @@ CREATE TABLE IF NOT EXISTS chat_message_attachments (
     INDEX chat_attachment_references (attachment_id),
     FOREIGN KEY (message_id) REFERENCES chat_messages(id) ON DELETE CASCADE,
     FOREIGN KEY (attachment_id) REFERENCES chat_attachments(id)
+);
+
+CREATE TABLE IF NOT EXISTS chat_image_turns (
+    message_id VARCHAR(36) PRIMARY KEY,
+    job_id VARCHAR(36) NOT NULL UNIQUE,
+    employee_id VARCHAR(36) NOT NULL,
+    conversation_id VARCHAR(36) NOT NULL,
+    client_request_id VARCHAR(80) NOT NULL,
+    request_json TEXT NOT NULL,
+    asset_ids TEXT NOT NULL,
+    rewritten_prompt TEXT,
+    UNIQUE (employee_id, client_request_id),
+    INDEX chat_image_turns_conversation (conversation_id),
+    FOREIGN KEY (message_id) REFERENCES chat_messages(id) ON DELETE CASCADE,
+    FOREIGN KEY (job_id) REFERENCES image_jobs(id)
+);
+
+CREATE TABLE IF NOT EXISTS chat_composer_modes (
+    conversation_id VARCHAR(36) PRIMARY KEY,
+    mode VARCHAR(8) NOT NULL,
+    FOREIGN KEY (conversation_id) REFERENCES chat_conversations(id) ON DELETE CASCADE
 );

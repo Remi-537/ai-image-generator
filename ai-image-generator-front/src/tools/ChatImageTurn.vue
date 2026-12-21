@@ -45,7 +45,7 @@ function keydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div v-if="shown.baseJobId || shown.assetIds.length" class="message-attachments">
+  <div v-if="shown.baseJobId || shown.assetIds.length" class="message-attachments chat-image-refs">
     <button v-if="shown.baseJobId" type="button" class="attachment-card image-card" aria-label="查看本轮底图"
       @click="lightbox?.open(imagePath(shown.baseJobId, 'preview'), '本轮底图', imagePath(shown.baseJobId, 'original'))">
       <ProtectedImage :request="request" :path="imagePath(shown.baseJobId, 'thumbnail')" alt="本轮底图" />
@@ -63,7 +63,7 @@ function keydown(event: KeyboardEvent) {
       <button class="primary" :disabled="disabled || !draft.trim()">重新发送</button>
     </div>
   </form>
-  <div v-else>
+  <div v-else class="chat-image-question">
     <div class="chat-question"><p>{{ shown.prompt }}</p></div>
     <div class="chat-image-turn-actions">
       <button v-if="!imagePending(image)" type="button" class="icon-button" aria-label="编辑本轮图片要求"

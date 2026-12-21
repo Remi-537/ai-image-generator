@@ -662,7 +662,10 @@ internal class ChatScreen(
         turns[index] = turns[index].copy(reply = reply)
         if (reply.pending) {
             val atEnd = !thread.canScrollVertically(1)
-            replyLabels[reply.id]?.text = replyText(reply)
+            replyLabels[reply.id]?.apply {
+                text = replyText(reply)
+                setTextColor(replyColor(reply))
+            }
             if (atEnd) scrollToEnd()
         } else {
             updateThread(scroll = true)
@@ -739,11 +742,18 @@ internal class ChatScreen(
     }
 
     private fun renderReply(turn: ChatTurn, reply: ChatReply) {
-        val response = label(replyText(reply), 16).apply { setLineSpacing(dp(4).toFloat(), 1f) }
+        val response = label(replyText(reply), 16, replyColor(reply)).apply { setLineSpacing(dp(5).toFloat(), 1f) }
         replyLabels[reply.id] = response
         messages.addView(response, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(18) })
         if (reply.pending) return
         val actions = row()
+        if (reply.reasoningReceived && reply.status == "SUCCEEDED") {
+            actions.addView(icon(R.drawable.ic_chat_think, "已使用深度思考", 16, 36).apply {
+                isClickable = false
+                isFocusable = false
+                imageTintList = ColorStateList.valueOf(blue)
+            })
+        }
         if (reply.text.isNotBlank()) {
             val copy = icon(R.drawable.ic_chat_copy, "复制", 16, 36)
             copy.setOnClickListener {
@@ -763,8 +773,14 @@ internal class ChatScreen(
             "STOPPED" -> "已停止"
             "FAILED" -> "回复生成失败"
             "INTERRUPTED" -> "回复已中断"
-            else -> "正在回复…"
+            else -> if (reply.reasoningReceived) "深度思考中…" else "等待回复…"
         }
+    }
+
+    private fun replyColor(reply: ChatReply) = when {
+        reply.text.isNotBlank() || !reply.pending -> ink
+        reply.reasoningReceived -> blue
+        else -> muted
     }
 
     private fun retryReply(message: String) {
@@ -796,8 +812,13 @@ internal class ChatScreen(
             messages.addView(editor, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
             messages.addView(row().apply {
                 gravity = Gravity.END
-                addView(chip("取消", "取消编辑") { editingTurn = null; updateThread() })
-                addView(chip("重新发送", "重新发送本轮图片要求") { submitImage(editingText.trim(), image) })
+                addView(icon(R.drawable.ic_photo_remove, "取消编辑", 18, 42) {
+                    editingTurn = null
+                    updateThread()
+                })
+                addView(icon(R.drawable.ic_chat_send, "重新发送本轮图片要求", 18, 42) {
+                    submitImage(editingText.trim(), image)
+                }.apply { imageTintList = ColorStateList.valueOf(blue) })
             }, LinearLayout.LayoutParams(MATCH_PARENT, dp(42)))
             if (focusEditor) {
                 focusEditor = false
@@ -809,18 +830,28 @@ internal class ChatScreen(
         messages.addView(row().apply {
             gravity = Gravity.END
             if (turn.image?.pending == false) {
-                addView(icon(R.drawable.ic_chat_edit, "编辑本轮图片要求", 18, 38) { editPrompt(turn, image) })
+                addView(icon(R.drawable.ic_chat_edit, "编辑本轮图片要求", 18, 42) { editPrompt(turn, image) })
             }
             if (turn.imageVersions.size > 1) {
-                val versions = turn.imageVersions.mapIndexed { index, version ->
-                    version.id to "第 " + (turn.imageVersions.size - index) + " 版"
-                }.toMap()
-                addView(activity.choice(versions, image.id, "图片版本") {
-                    imageVersions[turn.id] = it
-                    updateThread()
-                }, LinearLayout.LayoutParams(dp(106), dp(38)))
+                val version = turn.imageVersions.size - turn.imageVersions.indexOf(image)
+                addView(icon(R.drawable.ic_chat_versions, "图片版本，第 $version 版", 18, 42) {
+                    chooseImageVersion(turn, image)
+                }.apply { imageTintList = ColorStateList.valueOf(blue) })
             }
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    private fun chooseImageVersion(turn: ChatTurn, current: ChatImage) {
+        val versions = turn.imageVersions
+        val names = Array(versions.size) { index -> "第 " + (versions.size - index) + " 版" }
+        AlertDialog.Builder(context).setTitle("图片版本")
+            .setSingleChoiceItems(names, versions.indexOf(current)) { dialog, index ->
+                imageVersions[turn.id] = versions[index].id
+                dialog.dismiss()
+                updateThread()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     private fun renderImage(image: ChatImage) {
@@ -833,8 +864,14 @@ internal class ChatScreen(
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setOnClickListener { activity.previewChatImage(image.path("thumbnail"), image.path("preview")) }
             }
-            content.addView(tile, LinearLayout.LayoutParams(dp(238), dp(160)))
-            activity.thumbnail(tile, image.path("thumbnail"))
+            val available = (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels) - dp(32)
+            val maxWidth = minOf(dp(264), available.coerceAtLeast(dp(120)))
+            content.addView(tile, LinearLayout.LayoutParams(maxWidth, dp(156)))
+            activity.thumbnail(tile, image.path("thumbnail")) { bitmap ->
+                val scale = minOf(maxWidth.toFloat() / bitmap.width, dp(310).toFloat() / bitmap.height)
+                tile.layoutParams = LinearLayout.LayoutParams(
+                    (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1))
+            }
         } else {
             content.addView(row().apply {
                 if (image.pending) addView(ProgressBar(context).apply {
@@ -854,13 +891,13 @@ internal class ChatScreen(
         if (!image.pending) {
             content.addView(row().apply {
                 if (image.complete) {
-                    val download = icon(R.drawable.ic_chat_download, "下载原图", 18, 38)
+                    val download = icon(R.drawable.ic_chat_download, "下载原图", 18, 42)
                     download.setOnClickListener { activity.downloadChatImage(image, download) }
                     addView(download)
                 } else {
-                    addView(icon(R.drawable.ic_chat_regenerate, "重试图片生成", 17, 38) { submitImage(image.prompt, image) })
+                    addView(icon(R.drawable.ic_chat_regenerate, "重试图片生成", 17, 42) { submitImage(image.prompt, image) })
                 }
-                if (image.rewrittenPrompt != null) addView(chip("查看提示词", "查看实际提示词") {
+                if (image.rewrittenPrompt != null) addView(icon(R.drawable.ic_chat_prompt, "查看实际提示词", 18, 42) {
                     AlertDialog.Builder(context).setTitle("实际提示词").setMessage(image.rewrittenPrompt)
                         .setPositiveButton("关闭", null).show()
                 })

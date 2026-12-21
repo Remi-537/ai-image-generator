@@ -83,7 +83,7 @@ public class ChatEvents {
     }
 
     private void publishChange(SseEmitter emitter, ReplyView before, ReplyView after) throws IOException {
-        if (before.status() != after.status()) {
+        if (before.status() != after.status() || before.reasoningReceived() != after.reasoningReceived()) {
             send(emitter, "state", after);
         } else if (!before.sources().equals(after.sources())) {
             send(emitter, "sources", after);
@@ -109,7 +109,8 @@ public class ChatEvents {
         }
         return new ReplyView(reply.id(), reply.version(), reply.status(), reply.answer(),
                 sources, reply.errorCode(), reply.revision(),
-                reply.thinking(), reply.search());
+                reply.thinking(), reply.search(), reply.thinking()
+                        && (details.path("reasoning_received").asBoolean(false) || details.hasNonNull("reasoning_content")));
     }
 
     private void send(SseEmitter emitter, String name, ReplyView reply) throws IOException {

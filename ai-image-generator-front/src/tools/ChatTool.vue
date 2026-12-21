@@ -12,7 +12,10 @@ import { recordWav, type Recording } from './voice'
 type Conversation = { id: string; title: string }
 type Attachment = { attachmentId: string; filename: string; thumbnailUrl?: string; downloadUrl: string }
 type Source = { url: string; title: string }
-type Reply = { replyId: string; status: string; text: string; sources: Source[]; errorCode?: string; revision: number }
+type Reply = {
+  replyId: string; status: string; text: string; sources: Source[]
+  errorCode?: string; revision: number; reasoningReceived?: boolean
+}
 type Message = {
   id: string; text: string; attachments: Attachment[]; activeReplyId: string; replies: Reply[]
   image?: ChatImage; imageVersions?: ChatImage[]
@@ -560,7 +563,11 @@ onUnmounted(() => {
           <div v-if="current(message)" class="chat-answer">
             <p v-if="current(message)?.text">{{ current(message)?.text }}</p>
             <p v-if="(current(message)?.status === 'RUNNING' || current(message)?.status === 'QUEUED') && !current(message)?.text"
-              class="with-icon" role="status"><span class="spinner"></span>正在生成…</p>
+              class="with-icon chat-reply-progress" :class="{ 'is-reasoning': current(message)?.reasoningReceived }" role="status">
+              <UiIcon v-if="current(message)?.reasoningReceived" name="think" />
+              <span v-else class="spinner"></span>
+              {{ current(message)?.reasoningReceived ? '深度思考中…' : '等待回复…' }}
+            </p>
             <p v-if="current(message)?.status === 'FAILED'" class="error">生成失败</p>
             <p v-else-if="current(message)?.status === 'STOPPED'">已停止</p>
             <p v-else-if="current(message)?.status === 'INTERRUPTED'">生成已中断</p>
@@ -570,6 +577,8 @@ onUnmounted(() => {
               </li>
             </ul>
             <div class="reply-actions">
+              <span v-if="current(message)?.status === 'SUCCEEDED' && current(message)?.reasoningReceived"
+                class="chat-reasoned" aria-label="已使用深度思考" title="已使用深度思考" role="img"><UiIcon name="think" /></span>
               <button v-if="current(message)?.text" type="button" class="icon-button"
                 :aria-label="copyId === current(message)?.replyId ? '已复制' : '复制'"
                 :title="copyId === current(message)?.replyId ? '已复制' : '复制'" @click="copy(current(message)!)">

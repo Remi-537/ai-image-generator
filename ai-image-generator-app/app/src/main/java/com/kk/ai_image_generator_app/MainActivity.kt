@@ -990,16 +990,20 @@ class MainActivity : AppCompatActivity() {
         return bitmap
     }
 
-    internal fun thumbnail(view: ImageView, path: String) {
+    internal fun thumbnail(view: ImageView, path: String, onReady: (Bitmap) -> Unit = {}) {
         view.tag = path
         view.setImageDrawable(null)
         val account = session ?: return
         bitmaps.get(account.id + path)?.let {
+            onReady(it)
             view.setImageBitmap(it)
             return
         }
         authenticated({ bitmap(it, path) }, { photo ->
-            if (view.tag == path) view.setImageBitmap(photo)
+            if (view.tag == path) {
+                onReady(photo)
+                view.setImageBitmap(photo)
+            }
         }, {})
     }
 

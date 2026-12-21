@@ -64,6 +64,7 @@ class ChatIntegrationTests {
     private static final AtomicReference<String> LAST_UPLOAD = new AtomicReference<>();
     private static final AtomicReference<String> AUTHORIZATION = new AtomicReference<>();
     private static final AtomicReference<String> BETA_HEADER = new AtomicReference<>();
+    private static final CountDownLatch RELEASE_THINKING = new CountDownLatch(1);
     private static final CountDownLatch RELEASE_STOP = new CountDownLatch(1);
     private static final HttpServer PROVIDER = provider();
 
@@ -96,6 +97,7 @@ class ChatIntegrationTests {
 
     @AfterAll
     static void shutdown() {
+        RELEASE_THINKING.countDown();
         RELEASE_STOP.countDown();
         PROVIDER.stop(0);
     }
@@ -161,13 +163,29 @@ class ChatIntegrationTests {
         assertEquals(reply, json("POST", messages, employee, first, 202).path("replyId").asText());
         json("POST", messages, employee, Map.of("clientRequestId", "message-one", "text", "不同的内容"), 409);
         json("GET", "/chat/replies/" + reply + "/events", admin, null, 404);
+        var thinkingStream = client.send(request("/chat/replies/" + reply + "/events", employee).GET().build(),
+                HttpResponse.BodyHandlers.ofLines());
+        assertEquals(200, thinkingStream.statusCode());
+        try (var lines = thinkingStream.body()) {
+            List<String> events = assertTimeoutPreemptively(Duration.ofSeconds(7), () -> lines.peek(line -> {
+                if (line.contains("\"reasoningReceived\":true")) RELEASE_THINKING.countDown();
+            }).toList());
+            assertTrue(events.stream().anyMatch(line -> line.startsWith("data:")
+                    && line.contains("\"status\":\"RUNNING\"") && line.contains("\"reasoningReceived\":true")
+                    && line.contains("\"text\":\"\"")));
+            assertFalse(events.stream().anyMatch(line -> line.contains("先搜索参考资料")));
+        } finally {
+            RELEASE_THINKING.countDown();
+        }
         JsonNode completed = awaitReply(messages, employee, "SUCCEEDED");
         assertEquals("可以选暖白纱。", completed.path("text").asText());
+        assertTrue(completed.path("reasoningReceived").asBoolean());
         assertEquals("https://example.com/curtains", completed.path("sources").path(0).path("url").asText());
         assertEquals(1, COMPLETIONS.get());
         JsonNode request = LAST_CHAT.get();
         assertEquals("deepseek-flash", request.path("model").asText());
         assertEquals("enabled", request.path("thinking").path("type").asText());
+        assertEquals("high", request.path("reasoning_effort").asText());
         assertEquals("deepseek_web_search", request.path("tools").path(0).path("type").asText());
         assertEquals("file-test-1", request.path("messages").path(0).path("content").path(1).path("file_id").asText());
         assertEquals("Bearer chat-test-key", AUTHORIZATION.get());
@@ -188,6 +206,7 @@ class ChatIntegrationTests {
                 Map.of("clientRequestId", "stop-message", "text", "测试停止", "search", true), 202);
         JsonNode partial = awaitReply(messages, secondDevice, "RUNNING", "保留这段");
         assertEquals("保留这段", partial.path("text").asText());
+        assertFalse(partial.path("reasoningReceived").asBoolean());
         json("POST", messages, secondDevice, Map.of("clientRequestId", "queue-conflict", "text", "并发提交"), 409);
         String ongoingPath = "/chat/replies/" + ongoing.path("replyId").asText();
         var stream = client.send(request(ongoingPath + "/events", secondDevice).GET().build(),
@@ -202,6 +221,8 @@ class ChatIntegrationTests {
         }
         RELEASE_STOP.countDown();
         var context = LAST_CHAT.get().path("messages");
+        assertEquals("disabled", LAST_CHAT.get().path("thinking").path("type").asText());
+        assertFalse(LAST_CHAT.get().has("reasoning_effort"));
         assertEquals("需要选择透光材质", context.path(1).path("reasoning_content").asText());
         assertTrue(context.path(1).path("server_tool_calls").isArray());
         assertFalse(LAST_CHAT.get().has("anthropic_version"));
@@ -435,7 +456,8 @@ class ChatIntegrationTests {
             answer(exchange, Map.of("choices", List.of(Map.of("finish_reason", "stop", "message", Map.of("content", content)))));
             return;
         }
-        COMPLETIONS.incrementAndGet();
+        int completion = COMPLETIONS.incrementAndGet();
+        boolean thinking = "enabled".equals(request.path("thinking").path("type").asText());
         AUTHORIZATION.set(exchange.getRequestHeaders().getFirst("Authorization"));
         BETA_HEADER.set(exchange.getRequestHeaders().getFirst("anthropic-beta"));
         LAST_CHAT.set(request);
@@ -443,11 +465,16 @@ class ChatIntegrationTests {
         exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
         exchange.sendResponseHeaders(200, 0);
         try (var response = exchange.getResponseBody()) {
-            response.write(event(Map.of("reasoning_content", "先搜索参考资料"), null));
-            response.write(("data: " + JSON.writeValueAsString(Map.of("choices",
-                    List.of(Map.of("delta", Map.of(), "server_tool_event", Map.of("type", "step_reasoning_done", "step", 0)))))
-                    + "\n\n").getBytes(StandardCharsets.UTF_8));
-            response.write(event(Map.of("content", stopped ? "保留这段" : "可以选", "reasoning_content", "需要选择透光材质"), null));
+            if (thinking) {
+                response.write(event(Map.of("reasoning_content", "先搜索参考资料"), null));
+                response.flush();
+                if (completion == 1) RELEASE_THINKING.await(8, TimeUnit.SECONDS);
+                response.write(("data: " + JSON.writeValueAsString(Map.of("choices",
+                        List.of(Map.of("delta", Map.of(), "server_tool_event", Map.of("type", "step_reasoning_done", "step", 0)))))
+                        + "\n\n").getBytes(StandardCharsets.UTF_8));
+                response.write(event(Map.of("reasoning_content", "需要选择透光材质"), null));
+            }
+            response.write(event(Map.of("content", stopped ? "保留这段" : "可以选"), null));
             response.flush();
             if (stopped) RELEASE_STOP.await(10, TimeUnit.SECONDS);
             var citation = Map.of("type", "url_citation", "url_citation",

@@ -66,7 +66,7 @@ MySQL 保存元数据，文件放在 `CURTAIN_STORAGE/chat`。客户端提交附
 
 服务地址为 `https://api.deepseek.com`，请求头使用 `Authorization: Bearer <DeepSeek API Key>`。
 
-- 聊天使用 `POST /chat/completions`，模型为 `deepseek-flash`，设置 `stream: true`。正文读取 `choices[].delta.content`。深度思考使用 DeepSeek 扩展字段 `thinking.type`。携带工具的多轮请求按 DeepSeek 文档回传历史 `reasoning_content`，上游所需原始字段保存在 `provider_blocks`。
+- 聊天使用 `POST /chat/completions`，模型为 `deepseek-flash`，设置 `stream: true`。正文读取 `choices[].delta.content`。深度思考使用 `thinking.type: enabled` 和 `reasoning_effort: high`。收到实际推理片段后，应用接口以 `reasoningReceived` 更新界面状态。携带工具的多轮请求按 DeepSeek 文档回传历史 `reasoning_content`，上游所需原始字段保存在 `provider_blocks`。
 - 智能搜索在请求的 `tools` 中声明 DeepSeek 扩展 `deepseek_web_search`。从流式末尾的 `server_tool_calls` 提取实际来源，有后续提问时按官方要求原样回传对应字段。正式接入前使用公司的 API 账号验证能力、流式字段和用量。
 - 文件使用 `POST /files`。通过 `multipart/form-data` 上传，`purpose` 放在 `file` 前。图片、普通文本和表格使用 `user_data`，PDF、Word、PPT 使用 `rich_layout_recognition`。收到 DeepSeek 的 `file_id` 后，在聊天消息的 `content` 中添加 `{"type":"file","file_id":"file-api-…"}`。上游文件有效期为 30 天，继续引用过期文件时从本地补传。此链路只用 Bearer 鉴权。
 - ASR 使用 `POST /v1/tools/asr`。首版编码采用 16-bit PCM 单声道 WAV，示例限制为 120 秒、8 MiB。响应只用于转写草稿，录音处理完成后清理临时文件。

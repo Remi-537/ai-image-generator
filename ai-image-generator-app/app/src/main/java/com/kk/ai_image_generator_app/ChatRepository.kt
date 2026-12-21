@@ -19,7 +19,13 @@ internal data class ChatContext(val imageMode: Boolean, val generating: Boolean)
 
 internal data class ChatAttachment(val id: String, val name: String, val thumbnail: String?)
 
-internal data class ChatReply(val id: String, val text: String, val status: String, val revision: Long) {
+internal data class ChatReply(
+    val id: String,
+    val text: String,
+    val status: String,
+    val revision: Long,
+    val reasoningReceived: Boolean = false
+) {
     val pending: Boolean get() = status == "QUEUED" || status == "RUNNING"
 }
 
@@ -193,6 +199,6 @@ internal class ChatRepository(
 
     companion object {
         fun reply(value: JSONObject) = ChatReply(value.getString("replyId"), value.optString("text"),
-            value.getString("status"), value.optLong("revision"))
+            value.getString("status"), value.optLong("revision"), value.optBoolean("reasoningReceived"))
     }
 }

@@ -54,7 +54,7 @@ public final class Chat {
     }
 
     public record ReplyView(String replyId, int version, Status status, String text, List<Source> sources,
-                            String errorCode, long revision, boolean thinking, boolean search) {
+                            String errorCode, long revision, boolean thinking, boolean search, boolean reasoningReceived) {
     }
 
     public record Source(String url, String title, int startIndex, int endIndex) {

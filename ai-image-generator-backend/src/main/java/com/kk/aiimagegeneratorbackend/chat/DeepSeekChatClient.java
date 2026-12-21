@@ -32,6 +32,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 @Slf4j
 @Component
@@ -170,7 +171,8 @@ public class DeepSeekChatClient {
         }
     }
 
-    public Result complete(Map<String, Object> input, Consumer<String> partial, Consumer<InputStream> activeStream) {
+    public Result complete(Map<String, Object> input, Consumer<String> partial, Runnable reasoningReceived,
+                           Consumer<InputStream> activeStream) {
         try {
             HttpRequest request = request("/chat/completions").header("Content-Type", "application/json")
                     .header("Accept", "text/event-stream")
@@ -185,7 +187,7 @@ public class DeepSeekChatClient {
                     close(stream);
                 }, 3, TimeUnit.MINUTES);
                 try {
-                    Result result = readStream(stream, partial);
+                    Result result = readStream(stream, partial, reasoningReceived);
                     if (expired.get()) throw timeout();
                     return result;
                 } catch (IOException | ChatFailure exception) {
@@ -207,7 +209,7 @@ public class DeepSeekChatClient {
         }
     }
 
-    private Result readStream(InputStream stream, Consumer<String> partial) throws IOException {
+    private Result readStream(InputStream stream, Consumer<String> partial, Runnable reasoningReceived) throws IOException {
         var answer = new StringBuilder();
         var reasoning = new StringBuilder();
         var details = json.createObjectNode();
@@ -231,12 +233,14 @@ public class DeepSeekChatClient {
             JsonNode choice = chunk.path("choices").path(0);
             JsonNode delta = choice.path("delta");
             if (choice.hasNonNull("finish_reason")) finish = choice.path("finish_reason").asText();
+            String thought = delta.path("reasoning_content").asText("");
+            if (!thought.isBlank()) reasoningReceived.run();
+            reasoning.append(thought);
             if (delta.hasNonNull("content")) {
                 String piece = delta.path("content").asText();
                 answer.append(piece);
                 partial.accept(piece);
             }
-            if (delta.hasNonNull("reasoning_content")) reasoning.append(delta.path("reasoning_content").asText());
             if ("step_reasoning_done".equals(choice.path("server_tool_event").path("type").asText(""))) {
                 // 前置步骤的思考已包含在最终工具调用中，顶层只保存最后一步。
                 reasoning.setLength(0);
@@ -299,6 +303,6 @@ public class DeepSeekChatClient {
     public record Uploaded(String id, Long expiresAt) {
     }
 
-    public record Result(String answer, JsonNode details) {
+    public record Result(String answer, ObjectNode details) {
     }
 }

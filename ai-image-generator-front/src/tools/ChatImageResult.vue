@@ -27,12 +27,12 @@ function openImage() {
 
 <template>
   <div class="chat-image-result">
-    <p v-if="imagePending(image)" class="with-icon" role="status"><span class="spinner"></span>{{ label }}</p>
+    <p v-if="imagePending(image)" class="with-icon chat-reply-progress" role="status"><span class="spinner"></span>{{ label }}</p>
     <p v-else-if="image.status === 'FAILED'" class="error">{{ image.error || '图片生成失败' }}</p>
     <button v-else class="chat-result-thumbnail" type="button" aria-label="预览生成图片" @click="openImage">
       <ProtectedImage :path="imagePath(image.jobId, 'thumbnail')" alt="生成图片" :request="request" />
     </button>
-    <div v-if="!imagePending(image)" class="reply-actions">
+    <div v-if="!imagePending(image)" class="reply-actions chat-image-result-actions">
       <button v-if="image.status === 'FAILED'" class="icon-button" type="button" aria-label="重试图片生成" title="重试图片生成"
         :disabled="editingDisabled" @click="$emit('retry', image)"><UiIcon name="refresh" /></button>
       <a v-if="image.status === 'COMPLETED'" class="icon-button" :href="imagePath(image.jobId, 'original')" download

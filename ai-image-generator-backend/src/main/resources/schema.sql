@@ -126,3 +126,11 @@ CREATE TABLE IF NOT EXISTS chat_composer_modes (
     mode VARCHAR(8) NOT NULL,
     FOREIGN KEY (conversation_id) REFERENCES chat_conversations(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS chat_image_revisions (
+    revision_message_id VARCHAR(36) PRIMARY KEY,
+    root_message_id VARCHAR(36) NOT NULL,
+    INDEX chat_image_revisions_root (root_message_id),
+    FOREIGN KEY (revision_message_id) REFERENCES chat_messages(id) ON DELETE CASCADE,
+    FOREIGN KEY (root_message_id) REFERENCES chat_messages(id) ON DELETE CASCADE
+);

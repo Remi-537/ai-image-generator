@@ -3,8 +3,9 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 import UiIcon from '../UiIcon.vue'
 import { errorText, json, payload, requestId, upload, type ApiRequest } from './api'
-import { imagePath, imagePending, type ChatImage, type ChatMode, type ImageContext } from './chatImages'
-import ChatImageResult from './ChatImageResult.vue'
+import { imagePending, isSendEnter, type ChatImage, type ChatMode, type ImageContext } from './chatImages'
+import ChatImageTurn from './ChatImageTurn.vue'
+import ImageLightbox from './ImageLightbox.vue'
 import ProtectedImage from './ProtectedImage.vue'
 import { recordWav, type Recording } from './voice'
 
@@ -12,7 +13,10 @@ type Conversation = { id: string; title: string }
 type Attachment = { attachmentId: string; filename: string; thumbnailUrl?: string; downloadUrl: string }
 type Source = { url: string; title: string }
 type Reply = { replyId: string; status: string; text: string; sources: Source[]; errorCode?: string; revision: number }
-type Message = { id: string; text: string; attachments: Attachment[]; activeReplyId: string; replies: Reply[]; image?: ChatImage }
+type Message = {
+  id: string; text: string; attachments: Attachment[]; activeReplyId: string; replies: Reply[]
+  image?: ChatImage; imageVersions?: ChatImage[]
+}
 type Page<T> = { items: T[]; nextCursor?: string }
 
 const props = defineProps<{ request: ApiRequest; employeeId: string }>()
@@ -27,9 +31,7 @@ const text = ref('')
 const attachments = ref<Attachment[]>([])
 const mode = ref<ChatMode>('chat')
 const imageAssets = ref<string[]>([])
-const latestImage = ref<string>()
 const imageBusy = ref(false)
-const editImage = ref<ChatImage>()
 const imageSettings = ref(false)
 const ratioFamily = ref('original')
 const orientation = ref('source')
@@ -44,16 +46,14 @@ const voice = ref<'idle' | 'opening' | 'recording' | 'processing'>('idle')
 const error = ref('')
 const copyId = ref('')
 const thread = ref<HTMLElement>()
+const lightbox = ref<InstanceType<typeof ImageLightbox>>()
 const desktop = window.matchMedia('(min-width: 768px)')
 const historyOpen = ref(desktop.matches)
 const activeChatKey = 'curtain-chat:' + props.employeeId
-const imageRatioFamilies: Record<string, string> = { '3:4': '4:3', '9:16': '16:9', 'original-h': 'original', 'original-v': 'original' }
 const title = computed(() => conversations.value.find(chat => chat.id === selected.value)?.title || 'AI 对话')
 const running = computed(() => messages.value.flatMap(message => message.replies)
   .find(reply => reply.status === 'QUEUED' || reply.status === 'RUNNING'))
 const imageMode = computed(() => mode.value === 'image')
-const baseImage = computed(() => editImage.value ? editImage.value.baseJobId
-  : imageAssets.value.length ? undefined : latestImage.value)
 const canSend = computed(() => !busy.value && !uploading.value && !modeBusy.value && !loadingChat.value
   && voice.value === 'idle' && (imageMode.value
     ? !imageBusy.value && !!text.value.trim()
@@ -102,8 +102,6 @@ function newChat() {
   attachments.value = []
   mode.value = 'chat'
   imageAssets.value = []
-  editImage.value = undefined
-  latestImage.value = undefined
   imageBusy.value = false
   loadingChat.value = false
   olderCursor.value = undefined
@@ -111,7 +109,7 @@ function newChat() {
   error.value = ''
 }
 
-async function open(id: string, reset = true) {
+async function open(id: string, reset = true, keepPosition = false) {
   const currentLoad = ++loadId
   watchReply?.abort()
   window.clearTimeout(pictureTimer)
@@ -124,9 +122,7 @@ async function open(id: string, reset = true) {
     text.value = ''
     attachments.value = []
     imageAssets.value = []
-    editImage.value = undefined
     olderCursor.value = undefined
-    latestImage.value = undefined
     resetImageSettings()
   }
   error.value = ''
@@ -136,15 +132,17 @@ async function open(id: string, reset = true) {
       imageContext(id),
     ])
     if (currentLoad !== loadId) return
-    messages.value = [...page.items].reverse()
-    olderCursor.value = page.nextCursor
+    const recent = [...page.items].reverse()
+    const overlap = messages.value.findIndex(message => recent.some(item => item.id === message.id))
+    const earlier = keepPosition && overlap > 0 ? messages.value.slice(0, overlap) : []
+    messages.value = [...earlier, ...recent]
+    if (!earlier.length) olderCursor.value = page.nextCursor
     mode.value = context.mode
-    latestImage.value = context.latestJobId
     imageBusy.value = context.generating
     if (context.generating || messages.value.some(message => message.image && imagePending(message.image))) {
       schedulePicturePoll(id, currentLoad)
     }
-    scrollToEnd()
+    if (!keepPosition) scrollToEnd()
     if (running.value) void follow(running.value.replyId)
   } catch (cause) {
     if (currentLoad === loadId) error.value = errorText(cause)
@@ -187,9 +185,12 @@ function schedulePicturePoll(id: string, currentLoad: number) {
         ...pending.map(message => json<ChatImage>(props.request, '/chat/images/' + message.image!.jobId)),
       ])
       if (currentLoad !== loadId) return
-      latestImage.value = context.latestJobId
       imageBusy.value = context.generating
-      updates.forEach((image, index) => { pending[index]!.image = image })
+      updates.forEach((image, index) => {
+        const message = pending[index]!
+        message.image = image
+        message.imageVersions = message.imageVersions?.map(version => version.jobId === image.jobId ? image : version)
+      })
       if (context.generating || updates.some(imagePending)) schedulePicturePoll(id, currentLoad)
     } catch (cause) {
       if (currentLoad === loadId) {
@@ -230,52 +231,48 @@ function changeFamily() {
   if (ratioFamily.value !== 'original' && orientation.value === 'source') orientation.value = 'landscape'
 }
 
-async function editPrompt(image: ChatImage) {
-  if (!await selectMode('image')) return
-  editImage.value = image
-  text.value = image.prompt
-  ratioFamily.value = imageRatioFamilies[image.ratio] || image.ratio
-  orientation.value = ['3:4', '9:16', 'original-v'].includes(image.ratio) ? 'portrait'
-    : image.ratio === 'original' ? 'source' : 'landscape'
-  resolution.value = image.resolution
-}
-
-async function sendImage(retry?: ChatImage) {
+async function sendImage(original?: ChatImage, revisedText?: string) {
   if (!selected.value) {
     const created = await json<Conversation>(props.request, '/chat/conversations', payload('POST', {}))
     selected.value = created.id
     localStorage.setItem(activeChatKey, created.id)
     conversations.value.unshift(created)
   }
-  const source = retry || editImage.value
   const body = {
-    text: retry?.prompt || text.value,
-    assetIds: source ? [] : imageAssets.value,
-    baseJobId: source ? undefined : baseImage.value,
-    editJobId: source?.jobId,
-    ratio: retry?.ratio || ratio.value,
-    resolution: retry?.resolution || resolution.value,
+    text: revisedText ?? original?.prompt ?? text.value,
+    assetIds: original ? [] : imageAssets.value,
+    editJobId: original?.jobId,
+    ratio: original?.ratio || ratio.value,
+    resolution: original?.resolution || resolution.value,
   }
   const signature = JSON.stringify([selected.value, body])
   if (lastDraft?.signature !== signature) lastDraft = { signature, requestId: requestId() }
-  await json<ChatImage>(props.request, '/chat/conversations/' + selected.value + '/images',
+  const submitted = await json<ChatImage>(props.request, '/chat/conversations/' + selected.value + '/images',
     payload('POST', { ...body, clientRequestId: lastDraft.requestId }))
   lastDraft = undefined
-  if (!retry) {
+  if (original) {
+    const message = messages.value.find(item => item.image?.jobId === original.jobId
+      || item.imageVersions?.some(version => version.jobId === original.jobId))
+    if (message?.image) {
+      const existing = message.imageVersions?.length ? message.imageVersions : [message.image]
+      message.imageVersions = [submitted, ...existing.filter(version => version.jobId !== submitted.jobId)]
+      message.image = submitted
+      message.text = submitted.prompt
+    }
+  } else {
     text.value = ''
     imageAssets.value = []
-    editImage.value = undefined
   }
-  await open(selected.value, false)
+  await open(selected.value, false, !!original)
   void list()
 }
 
-async function retryImage(image: ChatImage) {
-  if (!await selectMode('image')) return
+async function reviseImage(image: ChatImage, text?: string) {
+  if (imageBusy.value || busy.value || uploading.value || modeBusy.value || loadingChat.value) return
   busy.value = true
   error.value = ''
   try {
-    await sendImage(image)
+    await sendImage(image, text)
   } catch (cause) {
     error.value = errorText(cause)
   } finally {
@@ -372,6 +369,10 @@ async function send() {
   } finally {
     busy.value = false
   }
+}
+
+function composerEnter(event: KeyboardEvent) {
+  if (isSendEnter(event) && canSend.value) void send()
 }
 
 async function choose(event: Event) {
@@ -543,26 +544,19 @@ onUnmounted(() => {
           {{ loadingOlder ? '加载中…' : '加载更早的消息' }}
         </button>
         <article v-for="message in messages" :key="message.id" class="chat-turn">
-          <div v-if="message.image && (message.image.baseJobId || message.image.assetIds.length)" class="message-attachments">
-            <div v-if="message.image.baseJobId" class="attachment-card image-card">
-              <ProtectedImage :request="request" :path="imagePath(message.image.baseJobId, 'thumbnail')" alt="本轮底图" />
-            </div>
-            <div v-for="asset in message.image.assetIds" :key="asset" class="attachment-card image-card">
-              <ProtectedImage :request="request" :path="'/assets/' + asset" alt="本轮参考图" />
-            </div>
-          </div>
+          <ChatImageTurn v-if="message.image" :image="message.image" :versions="message.imageVersions ?? []"
+            :request="request" :disabled="imageBusy || busy || uploading || modeBusy || voice !== 'idle'"
+            @edit="reviseImage" @retry="reviseImage" />
           <div v-if="message.attachments.length" class="message-attachments">
             <button v-for="file in message.attachments" :key="file.attachmentId" type="button"
-              class="attachment-card" :class="{ 'image-card': file.thumbnailUrl }" :aria-label="'下载' + file.filename"
-              :title="file.filename" @click="download(file)">
+              class="attachment-card" :class="{ 'image-card': file.thumbnailUrl }"
+              :aria-label="(file.thumbnailUrl ? '查看' : '下载') + file.filename" :title="file.filename"
+              @click="file.thumbnailUrl ? lightbox?.open(file.downloadUrl, file.filename, file.downloadUrl) : download(file)">
               <ProtectedImage v-if="file.thumbnailUrl" :request="request" :path="file.thumbnailUrl" :alt="file.filename" />
               <template v-else><UiIcon name="file" /><span>{{ file.filename }}</span></template>
             </button>
           </div>
-          <div v-if="message.text" class="chat-question"><p>{{ message.text }}</p></div>
-          <ChatImageResult v-if="message.image" :image="message.image" :request="request"
-            :editing-disabled="imageBusy || busy || uploading || modeBusy || voice !== 'idle'"
-            @edit="editPrompt" @retry="retryImage" />
+          <div v-if="message.text && !message.image" class="chat-question"><p>{{ message.text }}</p></div>
           <div v-if="current(message)" class="chat-answer">
             <p v-if="current(message)?.text">{{ current(message)?.text }}</p>
             <p v-if="(current(message)?.status === 'RUNNING' || current(message)?.status === 'QUEUED') && !current(message)?.text"
@@ -589,19 +583,10 @@ onUnmounted(() => {
       </div>
       <p v-if="error" class="feedback error" role="alert">{{ error }}</p>
       <form class="chat-composer" @submit.prevent="send">
-        <div v-if="imageMode && (editImage || baseImage || imageAssets.length)" class="draft-attachments">
-          <div v-if="editImage" class="image-edit-label">
-            <span>编辑提示词</span>
-            <button type="button" class="icon-button" aria-label="取消编辑提示词"
-              @click="editImage = undefined; text = ''"><UiIcon name="close" /></button>
-          </div>
-          <div v-if="baseImage" class="attachment-card image-card" title="本轮底图">
-            <ProtectedImage :request="request" :path="imagePath(baseImage, 'thumbnail')" alt="本轮底图" />
-          </div>
-          <div v-for="(asset, index) in editImage ? editImage.assetIds : imageAssets" :key="asset"
-            class="attachment-card image-card">
+        <div v-if="imageMode && imageAssets.length" class="draft-attachments">
+          <div v-for="(asset, index) in imageAssets" :key="asset" class="attachment-card image-card">
             <ProtectedImage :request="request" :path="'/assets/' + asset" alt="参考图" />
-            <button v-if="!editImage" type="button" class="icon-button attachment-remove" aria-label="移除参考图"
+            <button type="button" class="icon-button attachment-remove" aria-label="移除参考图"
               @click="imageAssets.splice(index, 1)"><UiIcon name="close" /></button>
           </div>
         </div>
@@ -615,7 +600,8 @@ onUnmounted(() => {
           </div>
         </div>
         <textarea v-model="text" aria-label="消息" :placeholder="imageMode ? '描述要生成或修改的图片' : '请输入消息'"
-          :maxlength="imageMode ? 600 : 32000" :disabled="busy || loadingChat" rows="2"></textarea>
+          :maxlength="imageMode ? 600 : 32000" :disabled="busy || loadingChat" rows="2"
+          @keydown.enter="composerEnter"></textarea>
         <div v-if="imageMode && imageSettings" class="parameter-grid chat-image-settings">
           <label>画幅
             <select v-model="ratioFamily" @change="changeFamily">
@@ -651,7 +637,7 @@ onUnmounted(() => {
             <UiIcon v-else name="attach" />
             <input type="file" multiple :accept="imageMode ? 'image/jpeg,image/png' : undefined"
               :aria-label="imageMode ? '添加参考图' : '添加图片或文件'"
-              :disabled="uploading || busy || loadingChat || modeBusy || (imageMode && !!editImage)" @change="choose" />
+              :disabled="uploading || busy || loadingChat || modeBusy" @change="choose" />
           </label>
           <button type="button" class="icon-button" :aria-pressed="voice === 'recording'"
             :aria-label="voice === 'recording' ? '结束录音' : '语音输入'" :title="voice === 'recording' ? '结束录音' : '语音输入'"
@@ -668,5 +654,6 @@ onUnmounted(() => {
         </div>
       </form>
     </section>
+    <ImageLightbox ref="lightbox" :request="request" />
   </div>
 </template>

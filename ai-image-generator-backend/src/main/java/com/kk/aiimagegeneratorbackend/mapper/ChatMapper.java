@@ -100,6 +100,7 @@ public interface ChatMapper {
             SELECT
             """ + MESSAGE + """
             FROM chat_messages WHERE employee_id = #{employeeId} AND conversation_id = #{conversationId}
+            AND NOT EXISTS (SELECT 1 FROM chat_image_revisions WHERE revision_message_id = chat_messages.id)
             <if test="before != null">AND sequence_no &lt; #{before}</if>
             ORDER BY sequence_no DESC LIMIT #{limit}
             </script>

@@ -1,5 +1,7 @@
 package com.kk.aiimagegeneratorbackend.service;
 
+import java.util.List;
+
 import com.kk.aiimagegeneratorbackend.image.ImageFiles.ImageFile;
 import com.kk.aiimagegeneratorbackend.model.ChatImage.Context;
 import com.kk.aiimagegeneratorbackend.model.ChatImage.Request;
@@ -13,7 +15,7 @@ public interface ChatImageService {
 
     View send(String employeeId, String conversationId, Request request);
 
-    View message(String employeeId, String messageId);
+    List<View> versions(String employeeId, String messageId);
 
     View detail(String employeeId, String jobId);
 

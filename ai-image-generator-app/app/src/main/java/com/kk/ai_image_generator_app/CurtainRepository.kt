@@ -228,19 +228,20 @@ internal class CurtainRepository(private val context: Context) {
     }
 
     private fun text(path: String, session: Session?, body: JSONObject? = null): String =
-        jsonRequest(path, session, body, ::readText)
+        jsonRequest(path, session, body, read = ::readText)
 
     private fun readText(connection: HttpURLConnection): String =
         if (connection.responseCode == 204) "" else connection.inputStream.bufferedReader(Charsets.UTF_8)
             .use { it.readText() }
 
-    private fun <T> jsonRequest(
+    internal fun <T> jsonRequest(
         path: String,
         session: Session?,
         body: JSONObject?,
+        method: String = if (body == null) "GET" else "POST",
         read: (HttpURLConnection) -> T
     ): T {
-        return request(path, session, if (body == null) "GET" else "POST", {
+        return request(path, session, method, {
             if (body != null) {
                 val bytes = body.toString().toByteArray(Charsets.UTF_8)
                 setRequestProperty("Content-Type", "application/json")
@@ -250,7 +251,7 @@ internal class CurtainRepository(private val context: Context) {
         }, read)
     }
 
-    private fun <T> request(
+    internal fun <T> request(
         path: String,
         session: Session?,
         method: String = "GET",
@@ -263,7 +264,7 @@ internal class CurtainRepository(private val context: Context) {
             connection.connectTimeout = 10000
             connection.readTimeout = 30000
             connection.instanceFollowRedirects = false
-            connection.doOutput = method == "POST"
+            connection.doOutput = method == "POST" || method == "PUT"
             connection.useCaches = false
             if (session != null) connection.setRequestProperty("Cookie", session.cookie)
             connection.prepare()

@@ -14,7 +14,6 @@ export type ChatMode = 'chat' | 'image'
 
 export type ImageContext = {
   mode: ChatMode
-  latestJobId?: string
   generating: boolean
 }
 
@@ -22,3 +21,9 @@ export const imagePath = (id: string, variant: 'thumbnail' | 'preview' | 'origin
   '/api/chat/images/' + id + '/' + variant
 
 export const imagePending = (image: ChatImage) => image.status !== 'COMPLETED' && image.status !== 'FAILED'
+
+export function isSendEnter(event: KeyboardEvent) {
+  if (event.shiftKey || event.isComposing || event.keyCode === 229) return false
+  event.preventDefault()
+  return !event.repeat
+}

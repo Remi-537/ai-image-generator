@@ -281,12 +281,14 @@ public class ChatServiceImpl implements ChatService {
     private MessageView view(Message row) {
         String employeeId = row.employeeId();
         if (row.activeReplyId() == null) {
-            return new MessageView(row.id(), row.sequence(), row.text(), List.of(), null, List.of(),
-                    row.createdAt(), images.message(employeeId, row.id()));
+            var versions = images.versions(employeeId, row.id());
+            var active = versions.isEmpty() ? null : versions.get(0);
+            return new MessageView(row.id(), row.sequence(), active == null ? row.text() : active.prompt(), List.of(),
+                    null, List.of(), row.createdAt(), active, versions);
         }
         return new MessageView(row.id(), row.sequence(), row.text(),
                 mapper.attachments(employeeId, row.id()).stream().map(this::view).toList(), row.activeReplyId(),
-                mapper.replies(employeeId, row.id()).stream().map(stream::view).toList(), row.createdAt(), null);
+                mapper.replies(employeeId, row.id()).stream().map(stream::view).toList(), row.createdAt(), null, List.of());
     }
 
     private ConversationView view(Conversation row) {

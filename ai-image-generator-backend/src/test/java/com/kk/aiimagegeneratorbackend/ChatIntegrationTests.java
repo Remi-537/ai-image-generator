@@ -273,12 +273,26 @@ class ChatIntegrationTests {
         assertEquals(originalInput.path(0), LAST_IMAGE.get().path("input").path("messages").path(0).path("content").path(0));
         assertEquals(edit, json("GET", context, secondDevice, null, 200).path("latestJobId").asText());
         JsonNode timeline = json("GET", path + "/messages", secondDevice, null, 200).path("items");
-        assertEquals(3, timeline.size());
-        assertEquals(first, timeline.path(2).path("image").path("jobId").asText());
-        assertEquals(next, timeline.path(1).path("image").path("jobId").asText());
-        assertEquals("给客厅照片换灰色布帘", timeline.path(2).path("text").asText());
+        assertEquals(2, timeline.size());
+        assertEquals(next, timeline.path(0).path("image").path("jobId").asText());
+        assertEquals(edit, timeline.path(1).path("image").path("jobId").asText());
+        assertEquals("给客厅照片换米白色布帘", timeline.path(1).path("text").asText());
+        JsonNode versions = timeline.path(1).path("imageVersions");
+        assertEquals(2, versions.size());
+        assertEquals(edit, versions.path(0).path("jobId").asText());
+        assertEquals(first, versions.path(1).path("jobId").asText());
+        assertEquals("给客厅照片换灰色布帘", versions.path(1).path("prompt").asText());
         assertArrayEquals(png(416, 320),
                 exchange(request("/chat/images/" + edit + "/original", secondDevice).GET().build(), 200).body());
+        String thirdVersion = json("POST", path + "/images", firstDevice, Map.of("clientRequestId", "image-edit-again",
+                "text", "给客厅照片换浅蓝色布帘", "editJobId", edit), 202).path("jobId").asText();
+        awaitImage(thirdVersion, secondDevice, "COMPLETED");
+        JsonNode latestPage = json("GET", path + "/messages?limit=1", secondDevice, null, 200);
+        assertEquals(next, latestPage.path("items").path(0).path("image").path("jobId").asText());
+        JsonNode earlier = json("GET", path + "/messages?before=" + latestPage.path("nextCursor").asText(),
+                secondDevice, null, 200).path("items").path(0);
+        assertEquals(thirdVersion, earlier.path("image").path("jobId").asText());
+        assertEquals(3, earlier.path("imageVersions").size());
         json("GET", "/chat/images/" + edit + "/thumbnail", admin, null, 404);
         json("GET", "/jobs/" + edit, firstDevice, null, 404);
         assertTrue(json("GET", "/jobs", firstDevice, null, 200).isEmpty());
@@ -300,7 +314,7 @@ class ChatIntegrationTests {
         String failed = json("POST", newPath + "/images", firstDevice, Map.of("clientRequestId", "failed-image",
                 "text", "模拟改写失败"), 202).path("jobId").asText();
         assertEquals("提示词优化失败，请重试", awaitImage(failed, firstDevice, "FAILED").path("error").asText());
-        assertEquals(4, IMAGES.get());
+        assertEquals(5, IMAGES.get());
         json("PUT", newPath + "/image-mode", secondDevice, Map.of("mode", "chat"), 204);
         assertEquals("chat", json("GET", newPath + "/image-context", firstDevice, null, 200).path("mode").asText());
         json("POST", newPath + "/messages", secondDevice, Map.of("clientRequestId", "text-after-images",

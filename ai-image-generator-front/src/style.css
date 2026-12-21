@@ -325,25 +325,56 @@ a { color: var(--blue-dark); }
   border-radius: 16px;
 }
 .chat-result-thumbnail img { display: block; width: 100%; height: auto; }
-.chat-photo-dialog details { margin-top: 14px; }
-.chat-photo-dialog summary { cursor: pointer; }
-.chat-photo-dialog details p { margin-top: 8px; white-space: pre-wrap; }
+.chat-lightbox {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #fff;
+  overflow: hidden;
+}
+.chat-lightbox::backdrop { background: #070a12e8; }
+.chat-lightbox-actions {
+  position: absolute;
+  z-index: 1;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #161c29;
+}
+.chat-lightbox-actions .icon-button { color: #fff; text-decoration: none; }
+.chat-lightbox-actions .icon-button:hover { background: #31394b; }
+.chat-lightbox-canvas { position: absolute; inset: 64px 12px 12px; overflow: auto; }
+.chat-lightbox-photo { display: grid; place-items: center; height: 100%; }
+.chat-lightbox-photo img { display: block; max-width: 100%; max-height: calc(100dvh - 88px); object-fit: contain; }
+.chat-lightbox-photo.zoomed { height: auto; }
+.chat-lightbox-photo.zoomed img { width: 100%; max-height: none; }
+.chat-prompt-dialog { width: min(620px, calc(100% - 28px)); max-height: calc(100dvh - 28px); padding: 0; }
+.chat-prompt-content { padding: 18px 22px 24px; }
+.chat-prompt-content .page-title { margin-bottom: 10px; }
+.chat-prompt-content h2 { margin-bottom: 0; }
+.chat-prompt-content p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
 .chat-image-settings { margin: 5px 0 8px; }
 .chat-image-settings label { font-size: 13px; }
 .chat-image-settings select { min-height: 34px; padding-block: 4px; }
-.image-edit-label {
+.chat-image-turn-actions {
   display: flex;
-  align-items: center;
-  align-self: start;
+  justify-content: flex-end;
   gap: 4px;
-  padding-left: 9px;
-  border-radius: 8px;
-  color: var(--blue-dark);
-  background: var(--blue-light);
-  font-size: 13px;
+  margin-top: 3px;
 }
-.image-edit-label .icon-button { width: 27px; min-height: 27px; }
-.image-edit-label .ui-icon { width: 14px; height: 14px; }
+.chat-image-turn-actions .icon-button { width: 30px; min-height: 30px; }
+.chat-image-turn-actions select { width: auto; min-height: 30px; padding-block: 2px; font-size: 13px; }
+.chat-turn-editor { width: min(100%, 440px); margin-left: auto; }
+.chat-turn-editor textarea { background: var(--blue-light); border-radius: 14px; }
 
 .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 0 14px; }
 .toolbar input { max-width: 280px; background: var(--sidebar); }

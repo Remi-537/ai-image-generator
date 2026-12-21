@@ -86,11 +86,13 @@ public class ChatImageServiceImpl implements ChatImageService {
 
         List<String> assets = input.assetIds();
         String base = input.baseJobId();
+        String root = null;
         if (input.editJobId() != null) {
             Stored edited = inConversation(employeeId, conversationId, input.editJobId());
             ImageJob previous = jobs.find(employeeId, edited.jobId());
             assets = assetIds(edited);
             base = previous.parentId();
+            root = Objects.requireNonNullElse(turns.rootMessage(edited.messageId()), edited.messageId());
         } else if (base == null && assets.isEmpty()) {
             base = turns.latest(employeeId, conversationId);
         }
@@ -111,6 +113,7 @@ public class ChatImageServiceImpl implements ChatImageService {
         Stored turn = new Stored(messageId, jobId, employeeId, conversationId, input.clientRequestId(),
                 requestJson, json.writeValueAsString(assets), null);
         turns.insert(turn);
+        if (root != null) turns.insertRevision(messageId, root);
         turns.saveMode(conversationId, "image");
         if (sequence == 1 && "新对话".equals(conversation.title())) {
             String title = input.text().replaceAll("\\s+", " ");
@@ -123,9 +126,8 @@ public class ChatImageServiceImpl implements ChatImageService {
     }
 
     @Override
-    public View message(String employeeId, String messageId) {
-        Stored turn = turns.message(employeeId, messageId);
-        return turn == null ? null : view(turn);
+    public List<View> versions(String employeeId, String messageId) {
+        return turns.versions(employeeId, messageId).stream().map(this::view).toList();
     }
 
     @Override

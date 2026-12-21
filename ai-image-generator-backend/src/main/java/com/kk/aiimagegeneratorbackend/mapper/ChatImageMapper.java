@@ -1,5 +1,7 @@
 package com.kk.aiimagegeneratorbackend.mapper;
 
+import java.util.List;
+
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Select;
@@ -26,8 +28,23 @@ public interface ChatImageMapper {
     @Select("SELECT " + FIELDS + " FROM chat_image_turns WHERE employee_id = #{employeeId} AND job_id = #{jobId}")
     Stored job(String employeeId, String jobId);
 
-    @Select("SELECT " + FIELDS + " FROM chat_image_turns WHERE employee_id = #{employeeId} AND message_id = #{messageId}")
-    Stored message(String employeeId, String messageId);
+    @Select("""
+            SELECT
+            """ + FIELDS + """
+            FROM chat_image_turns t LEFT JOIN chat_image_revisions r ON r.revision_message_id = t.message_id
+            WHERE t.employee_id = #{employeeId} AND (t.message_id = #{messageId} OR r.root_message_id = #{messageId})
+            ORDER BY (SELECT m.sequence_no FROM chat_messages m WHERE m.id = t.message_id) DESC
+            """)
+    List<Stored> versions(String employeeId, String messageId);
+
+    @Select("SELECT root_message_id FROM chat_image_revisions WHERE revision_message_id = #{messageId}")
+    String rootMessage(String messageId);
+
+    @Insert("""
+            INSERT INTO chat_image_revisions (revision_message_id, root_message_id)
+            VALUES (#{messageId}, #{rootMessageId})
+            """)
+    void insertRevision(String messageId, String rootMessageId);
 
     @Select("""
             SELECT

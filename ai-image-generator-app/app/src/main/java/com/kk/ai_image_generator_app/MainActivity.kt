@@ -25,7 +25,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.OpenableColumns
 import android.text.InputFilter
 import android.text.InputType
 import android.util.LruCache
@@ -60,6 +59,7 @@ import androidx.core.widget.doAfterTextChanged
 
 import java.io.File
 import java.io.IOException
+import java.net.HttpURLConnection
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
@@ -157,12 +157,7 @@ class MainActivity : AppCompatActivity() {
 
     private val chatAttachments = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
         if (screen != Screen.CHAT) return@registerForActivityResult
-        val names = files.filterNotNull().map { uri ->
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0) else null }
-                ?: uri.lastPathSegment.orEmpty().substringAfterLast('/').ifBlank { "附件" }
-        }
-        chat?.addAttachments(names)
+        chat?.addAttachments(files)
     }
 
     private val heartbeat = object : Runnable {
@@ -216,6 +211,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        chat?.resume()
         if (screen == Screen.HOME || screen == Screen.ACCOUNT || screen == Screen.HISTORY || screen == Screen.DETAIL) {
             refresh()
         }
@@ -223,11 +219,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         main.removeCallbacks(heartbeat)
+        chat?.pause()
         super.onStop()
     }
 
     override fun onDestroy() {
         pageSlide?.cancel()
+        chat?.pause()
         io.shutdownNow()
         cacheWriter.shutdown()
         super.onDestroy()
@@ -254,6 +252,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun leave() {
+        chat?.pause()
+        chat = null
         session = null
         repo.saveSession(null)
         jobs = emptyList()
@@ -310,6 +310,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showHome() {
         screen = Screen.HOME
+        chat?.pause()
         chat = null
         historyReturn = null
         header("帘景")
@@ -325,12 +326,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showChat() {
+        val account = session ?: return
         screen = Screen.CHAT
         clearPage()
         root.setBackgroundColor(surface)
-        val page = ChatScreen(this, ::showHome) { chatAttachments.launch(arrayOf("*/*")) }
+        val page = ChatScreen(this, ChatRepository(applicationContext, repo, account), ::showHome) { images ->
+            chatAttachments.launch(if (images) arrayOf("image/jpeg", "image/png") else arrayOf("*/*"))
+        }
         chat = page
         root.addView(page, LinearLayout.LayoutParams(-1, -1))
+        allowLocalNetwork { granted ->
+            if (granted && chat === page) page.resume()
+        }
     }
 
     private fun openHistory() {
@@ -900,9 +907,51 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun download(job: Job, control: View) {
+        downloadPhoto(job.image("original"), "窗帘效果图-" + job.id.take(8), control)
+    }
+
+    internal fun downloadChatImage(image: ChatImage, control: View) {
+        downloadPhoto(image.path("original"), "对话图片-" + image.id.take(8), control)
+    }
+
+    internal fun previewChatImage(thumbnail: String, preview: String) {
+        val zoom = ZoomPhotoView(this).apply {
+            setBackgroundColor(ink)
+            contentDescription = "可放大和缩小的照片"
+        }
+        val spinner = loadingSpinner("正在加载图片")
+        val image = FrameLayout(this).apply {
+            minimumHeight = resources.displayMetrics.heightPixels / 2
+            addView(zoom, FrameLayout.LayoutParams(-1, -1))
+            addView(spinner, FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER))
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("查看图片").setView(image)
+            .setPositiveButton("关闭", null).show()
+        authenticated({ account ->
+            runCatching { bitmap(account, thumbnail) }.onSuccess { thumb ->
+                main.post {
+                    if (dialog.isShowing) {
+                        zoom.show(thumb)
+                        spinner.visibility = View.GONE
+                    }
+                }
+            }
+            bitmap(account, preview)
+        }, { photo ->
+            if (dialog.isShowing) {
+                zoom.show(photo)
+                spinner.visibility = View.GONE
+            }
+        }, {
+            spinner.visibility = View.GONE
+            if (dialog.isShowing) notify(it)
+        })
+    }
+
+    private fun downloadPhoto(path: String, name: String, control: View) {
         control.isEnabled = false
         authenticated({ account ->
-            val file = repo.image(account, job.image("original"))
+            val file = repo.image(account, path)
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.path, options)
             file to (options.outMimeType ?: "image/png")
@@ -913,7 +962,7 @@ class MainActivity : AppCompatActivity() {
             saveDocument.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = mime
-                putExtra(Intent.EXTRA_TITLE, "窗帘效果图-" + job.id.take(8) + suffix)
+                putExtra(Intent.EXTRA_TITLE, name + suffix)
             })
         }, {
             control.isEnabled = true
@@ -941,7 +990,7 @@ class MainActivity : AppCompatActivity() {
         return bitmap
     }
 
-    private fun thumbnail(view: ImageView, path: String) {
+    internal fun thumbnail(view: ImageView, path: String) {
         view.tag = path
         view.setImageDrawable(null)
         val account = session ?: return
@@ -967,6 +1016,14 @@ class MainActivity : AppCompatActivity() {
                 true
             } else false
         })
+    }
+
+    internal fun <T> chatWork(action: () -> T, success: (T) -> Unit, failure: (String) -> Unit) {
+        authenticated({ action() }, success, failure)
+    }
+
+    internal fun disconnectChat(connection: HttpURLConnection) {
+        if (!io.isShutdown) io.execute { connection.disconnect() }
     }
 
     private fun needsLocalNetwork(): Boolean {
@@ -1206,7 +1263,7 @@ class MainActivity : AppCompatActivity() {
         return scroll to content
     }
 
-    private fun choice(choices: Map<String, String>, current: String, label: String, onPick: (String) -> Unit): Button {
+    internal fun choice(choices: Map<String, String>, current: String, label: String, onPick: (String) -> Unit): Button {
         var selected = current
         return button(choices.getValue(current) + "  ▾") { anchor ->
             val list = LinearLayout(this).apply {

@@ -7,19 +7,15 @@ import { imagePending, isSendEnter, type ChatImage, type ChatMode, type ImageCon
 import ChatBranchSwitcher from './ChatBranchSwitcher.vue'
 import ChatImageTurn from './ChatImageTurn.vue'
 import ChatMarkdown from './ChatMarkdown.vue'
+import ChatReplyProcess from './ChatReplyProcess.vue'
+import ChatSourceMarks from './ChatSourceMarks.vue'
+import { pendingReply, replyProcess, type Reply, type Source } from './chatReply'
 import ImageLightbox from './ImageLightbox.vue'
 import ProtectedImage from './ProtectedImage.vue'
 import { recordWav, type Recording } from './voice'
 
 type Conversation = { id: string; title: string }
 type Attachment = { attachmentId: string; filename: string; thumbnailUrl?: string; downloadUrl: string }
-type Source = { url: string; title: string; startIndex: number; endIndex: number }
-type Reply = {
-  replyId: string; status: string; text: string; sources: Source[]
-  errorCode?: string; revision: number; reasoningReceived?: boolean
-  reasoning?: string; canContinue?: boolean
-  steps?: { type: string; name: string; query: string; url: string }[]
-}
 type Message = {
   id: string; text: string; attachments: Attachment[]; activeReplyId: string; replies: Reply[]
   image?: ChatImage; imageVersions?: ChatImage[]
@@ -579,7 +575,7 @@ async function continueReply(message: Message, reply: Reply) {
 }
 
 function openSources(entries: Source[]) {
-  sources.value = entries
+  sources.value = Array.from(new Map(entries.map(source => [source.url, source])).values())
   sourceDialog.value?.showModal()
 }
 
@@ -802,27 +798,19 @@ onUnmounted(() => {
             </template>
           </template>
           <div v-for="reply in [current(message)].filter((item): item is Reply => !!item)" :key="reply.replyId" class="chat-answer">
-            <details v-if="reply.reasoning || reply.steps?.length" class="chat-process">
-              <summary>{{ reply.reasoning ? '深度思考' : '联网过程' }}</summary>
-              <ChatMarkdown v-if="reply.reasoning" :text="reply.reasoning" />
-              <ul v-if="reply.steps?.length">
-                <li v-for="(step, index) in reply.steps" :key="index">
-                  {{ step.name === 'deepseek_read_url' ? '阅读链接' : '联网搜索' }} {{ step.query || step.url }}
-                </li>
-              </ul>
-            </details>
-            <ChatMarkdown v-if="reply.text" :text="reply.text" :sources="reply.sources" />
-            <p v-if="(current(message)?.status === 'RUNNING' || current(message)?.status === 'QUEUED') && !current(message)?.text"
-              class="with-icon chat-reply-progress" :class="{ 'is-reasoning': current(message)?.reasoningReceived }" role="status">
-              <UiIcon v-if="reply.reasoningReceived" name="think" />
-              <span v-else class="chat-waiting" aria-hidden="true"><i></i><i></i><i></i></span>
-              {{ reply.reasoningReceived ? '深度思考中…' : '等待回复…' }}
-            </p>
+            <ChatReplyProcess :reply="reply" @sources="openSources" />
+            <ChatMarkdown v-if="reply.text" class="chat-answer-markdown" :text="reply.text" :sources="reply.sources" />
+            <div v-if="pendingReply(reply) && !reply.text && !reply.thinking && !replyProcess(reply).length"
+              class="chat-reply-progress" role="status" aria-label="等待回复">
+              <span class="chat-waiting" aria-hidden="true"><i></i><i></i><i></i></span>
+            </div>
             <p v-if="current(message)?.status === 'FAILED'" class="error">生成失败</p>
             <p v-else-if="current(message)?.status === 'STOPPED'">已停止</p>
             <p v-else-if="current(message)?.status === 'INTERRUPTED'">生成已中断</p>
-            <button v-if="reply.sources.length" type="button" class="with-icon chat-source-summary" aria-label="来源"
-              @click="openSources(reply.sources)"><UiIcon name="search" />{{ reply.sources.length }} 个来源</button>
+            <button v-if="!pendingReply(reply) && reply.sources.length" type="button" class="with-icon chat-source-summary"
+              aria-label="来源" @click="openSources(reply.sources)">
+              <ChatSourceMarks :sources="reply.sources" />{{ reply.sources.length }} 个来源
+            </button>
             <div v-if="reply.status !== 'QUEUED' && reply.status !== 'RUNNING'" class="reply-actions chat-message-actions"
               :class="{ 'is-latest': message.id === messages.at(-1)?.id }">
               <ChatBranchSwitcher :ids="message.replies.map(version => version.replyId)" :active="reply.replyId"
@@ -936,8 +924,12 @@ onUnmounted(() => {
     <dialog ref="sourceDialog" class="chat-source-dialog" @click.self="sourceDialog?.close()">
       <header><h2>来源</h2><button type="button" class="icon-button" aria-label="关闭" @click="sourceDialog?.close()"><UiIcon name="close" /></button></header>
       <ol class="chat-sources">
-        <li v-for="(source, index) in sources" :key="index">
-          <a :href="source.url" target="_blank" rel="noopener noreferrer">{{ source.title || source.url }}</a>
+        <li v-for="source in sources" :key="source.url">
+          <a :href="source.url" target="_blank" rel="noopener noreferrer">
+            <span v-if="source.siteName">{{ source.siteName }}</span>
+            <strong>{{ source.title || source.url }}</strong>
+            <p v-if="source.snippet">{{ source.snippet }}</p>
+          </a>
         </li>
       </ol>
     </dialog>

@@ -182,6 +182,14 @@ class ChatIntegrationTests {
         assertTrue(completed.path("reasoningReceived").asBoolean());
         assertEquals("https://example.com/curtains", completed.path("sources").path(0).path("url").asText());
         assertEquals("窗帘样式", completed.path("steps").path(0).path("query").asText());
+        JsonNode process = completed.path("process");
+        assertEquals("先搜索参考资料", process.path(0).path("text").asText());
+        assertEquals("search", process.path(1).path("kind").asText());
+        assertEquals("https://example.com/icon.png", process.path(1).path("sources").path(0).path("icon").asText());
+        assertEquals("browse", process.path(2).path("kind").asText());
+        assertEquals("窗帘搭配", process.path(2).path("sources").path(0).path("title").asText());
+        assertEquals("需要选择透光材质", process.path(3).path("text").asText());
+        assertTrue(completed.path("thinkingMillis").isNumber());
         exchange(request("/chat/replies/" + reply + "/audio", admin).GET().build(), 404);
         assertEquals(4, exchange(request("/chat/replies/" + reply + "/audio", employee).GET().build(), 200).body().length);
         assertEquals(1, COMPLETIONS.get());
@@ -523,15 +531,22 @@ class ChatIntegrationTests {
                 response.write(event(Map.of("reasoning_content", "先搜索参考资料"), null));
                 response.flush();
                 if (completion == 1) RELEASE_THINKING.await(8, TimeUnit.SECONDS);
-                response.write(("data: " + JSON.writeValueAsString(Map.of("choices",
-                        List.of(Map.of("delta", Map.of(), "server_tool_event", Map.of("type", "step_reasoning_done", "step", 0)))))
-                        + "\n\n").getBytes(StandardCharsets.UTF_8));
+                String page = "https://example.com/curtains";
+                response.write(toolEvent(Map.of("type", "step_reasoning_done", "step", 0)));
+                response.write(toolEvent(Map.of("type", "call_started", "step", 0, "call",
+                        Map.of("id", "search-test", "index", 0, "type", "deepseek_web_search",
+                                "action", Map.of("type", "search", "queries", List.of("窗帘样式"))))));
+                response.write(toolEvent(Map.of("type", "call_completed", "step", 0, "call",
+                        Map.of("id", "search-test", "index", 0, "status", "completed",
+                                "sources", List.of(Map.of("url", page, "title", "窗帘搭配",
+                                        "site_name", "家居案例", "site_icon", "https://example.com/icon.png"))))));
+                response.write(toolEvent(Map.of("type", "call_started", "step", 0, "call",
+                        Map.of("id", "browse-test", "index", 1, "type", "deepseek_web_search",
+                                "action", Map.of("type", "open_page", "url", page)))));
+                response.write(toolEvent(Map.of("type", "call_completed", "step", 0, "call",
+                        Map.of("id", "browse-test", "index", 1, "status", "completed",
+                                "page", Map.of("url", page, "title", "窗帘搭配")))));
                 response.write(event(Map.of("reasoning_content", "需要选择透光材质"), null));
-                var call = Map.of("id", "search-test", "index", 0, "type", "deepseek_web_search",
-                        "action", Map.of("type", "search", "query", "窗帘样式"));
-                response.write(("data: " + JSON.writeValueAsString(Map.of("choices",
-                        List.of(Map.of("delta", Map.of(), "server_tool_event", Map.of("type", "call_completed",
-                                "step", 0, "call", call))))) + "\n\n").getBytes(StandardCharsets.UTF_8));
             }
             response.write(event(Map.of("content", stopped ? "保留这段" : "可以选"), null));
             response.flush();
@@ -551,6 +566,12 @@ class ChatIntegrationTests {
     private static byte[] event(Map<String, ?> delta, String finish) {
         return ("data: " + JSON.writeValueAsString(Map.of("choices", List.of(finish == null
                 ? Map.of("delta", delta) : Map.of("delta", delta, "finish_reason", finish)))) + "\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static byte[] toolEvent(Map<String, ?> tool) {
+        return ("data: " + JSON.writeValueAsString(Map.of("choices",
+                List.of(Map.of("delta", Map.of(), "server_tool_event", tool)))) + "\n\n")
                 .getBytes(StandardCharsets.UTF_8);
     }
 

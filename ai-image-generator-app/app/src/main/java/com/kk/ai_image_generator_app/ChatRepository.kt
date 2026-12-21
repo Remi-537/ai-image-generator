@@ -21,7 +21,16 @@ internal data class ChatContext(val imageMode: Boolean, val generating: Boolean)
 
 internal data class ChatAttachment(val id: String, val name: String, val thumbnail: String?, val download: String)
 
-internal data class ChatSource(val url: String, val title: String, val end: Int)
+internal data class ChatSource(
+    val url: String,
+    val title: String,
+    val end: Int,
+    val siteName: String = "",
+    val icon: String = "",
+    val snippet: String = ""
+)
+
+internal data class ChatProcessStep(val kind: String, val state: String, val text: String, val sources: List<ChatSource>)
 
 internal data class ChatQuestionVersion(val id: String, val text: String)
 
@@ -35,7 +44,10 @@ internal data class ChatReply(
     val steps: List<String> = emptyList(),
     val sources: List<ChatSource> = emptyList(),
     val canContinue: Boolean = false,
-    val messageId: String = ""
+    val messageId: String = "",
+    val thinking: Boolean = false,
+    val thinkingMillis: Long? = null,
+    val process: List<ChatProcessStep> = emptyList()
 ) {
     val pending: Boolean get() = status == "QUEUED" || status == "RUNNING"
 }
@@ -254,11 +266,21 @@ internal class ChatRepository(
                     val label = if (step.optString("name") == "deepseek_read_url") "阅读链接" else "联网搜索"
                     "$label ${step.optString("query").ifBlank { step.optString("url") }}".trim()
                 }
-            }.orEmpty(), value.optJSONArray("sources")?.let { sources ->
-                List(sources.length()) { index ->
-                    val source = sources.getJSONObject(index)
-                    ChatSource(source.optString("url"), source.optString("title"), source.optInt("endIndex"))
+            }.orEmpty(), sources(value.optJSONArray("sources")), value.optBoolean("canContinue"),
+            thinking = value.optBoolean("thinking"),
+            thinkingMillis = value.optLong("thinkingMillis").takeUnless { value.isNull("thinkingMillis") },
+            process = value.optJSONArray("process")?.let { steps ->
+                List(steps.length()) { index ->
+                    val step = steps.getJSONObject(index)
+                    ChatProcessStep(step.optString("kind"), step.optString("state"), step.optString("text"),
+                        sources(step.optJSONArray("sources")))
                 }
-            }.orEmpty(), value.optBoolean("canContinue"))
+            }.orEmpty())
+
+        private fun sources(entries: JSONArray?) = List(entries?.length() ?: 0) { index ->
+            val source = requireNotNull(entries).getJSONObject(index)
+            ChatSource(source.optString("url"), source.optString("title"), source.optInt("endIndex"),
+                source.optString("siteName"), source.optString("icon"), source.optString("snippet"))
+        }
     }
 }

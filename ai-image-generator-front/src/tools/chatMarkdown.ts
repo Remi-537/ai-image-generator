@@ -2,6 +2,8 @@ import MarkdownIt from 'markdown-it'
 import hljs from 'highlight.js/lib/common'
 import katex from 'katex'
 
+import type { Source } from './chatReply'
+
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true })
 const escape = markdown.utils.escapeHtml
 
@@ -59,20 +61,37 @@ markdown.core.ruler.after('inline', 'chat_tasks', state => {
 markdown.renderer.rules.chat_task = (tokens, index) =>
   '<input type="checkbox" disabled' + (tokens[index]!.meta?.checked ? ' checked' : '') + '> '
 
-markdown.renderer.rules.link_open = (tokens, index) => {
+const linkEnd = markdown.renderer.rules.link_close
+markdown.renderer.rules.link_open = (tokens, index, options, env) => {
+  if (env?.disableLinks) return ''
   const token = tokens[index]!
+  const citation = /^聊天引用-(\d+)$/.exec(String(token.attrGet('title') ?? ''))
+  const source = citation && (env?.citations as Source[] | undefined)?.[Number(citation[1])]
+  if (citation && source) {
+    token.attrSet('class', 'chat-citation')
+    token.attrSet('data-citation', citation[1]!)
+    token.attrSet('title', source.title || source.siteName || source.url)
+  }
   token.attrSet('target', '_blank')
   token.attrSet('rel', 'noopener noreferrer')
-  return markdown.renderer.renderToken(tokens, index, markdown.options)
+  return markdown.renderer.renderToken(tokens, index, options)
 }
+markdown.renderer.rules.link_close = (tokens, index, options, env, renderer) =>
+  env?.disableLinks ? '' : linkEnd?.(tokens, index, options, env, renderer) ?? renderer.renderToken(tokens, index, options)
 
-export function renderChatMarkdown(source: string, citations: { url: string; title: string; endIndex: number }[] = []) {
+export function renderChatMarkdown(source: string, citations: Source[] = [], disableLinks = false) {
   const diagrams: string[] = []
   const points = Array.from(source)
+  const length = points.length
+  const numbers = new Map<string, number>()
+  for (const citation of citations) {
+    if (citation.endIndex > 0 && !numbers.has(citation.url)) numbers.set(citation.url, numbers.size + 1)
+  }
   for (const [index, citation] of citations.map((entry, index) => [index, entry] as const)
-    .sort((left, right) => right[1].endIndex - left[1].endIndex)) {
-    if (!/^https?:\/\//i.test(citation.url) || citation.endIndex < 1 || citation.endIndex > points.length) continue
-    points.splice(citation.endIndex, 0, '[' + (index + 1) + '](<' + citation.url.replaceAll('>', '%3E').replaceAll('<', '%3C') + '> "聊天引用")')
+    .sort((left, right) => right[1].endIndex - left[1].endIndex || right[0] - left[0])) {
+    if (!/^https?:\/\//i.test(citation.url) || citation.endIndex < 1 || citation.endIndex > length) continue
+    points.splice(citation.endIndex, 0, '[' + numbers.get(citation.url) + '](<' + citation.url.replaceAll('>', '%3E').replaceAll('<', '%3C')
+      + '> "聊天引用-' + index + '")')
   }
   source = points.join('')
   const tokens = markdown.parse(source, {})
@@ -91,5 +110,5 @@ export function renderChatMarkdown(source: string, citations: { url: string; tit
       + '<button type="button" data-copy-code="' + index.get(token) + '">复制</button></header>'
       + '<pre><code>' + code + '</code></pre>' + (diagram ? '<div class="chat-diagram" hidden></div>' : '') + '</section>'
   }
-  return { html: renderer.render(tokens, markdown.options, {}), diagrams, code: fences.map(token => token.content) }
+  return { html: renderer.render(tokens, markdown.options, { citations, disableLinks }), diagrams, code: fences.map(token => token.content) }
 }

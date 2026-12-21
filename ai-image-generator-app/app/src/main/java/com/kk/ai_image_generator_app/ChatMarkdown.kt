@@ -3,12 +3,19 @@ package com.kk.ai_image_generator_app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
+import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.webkit.WebView
 import android.widget.HorizontalScrollView
@@ -33,38 +40,83 @@ internal class ChatMarkdown(private val context: Context) {
         )) { builder -> builder.inlinesEnabled(true) })
         .build()
     private val fences = Regex("(?m)^ {0,3}(```+|~~~+)([^\\r\\n]*)\\r?\\n([\\s\\S]*?)(?:^ {0,3}\\1[ \\t]*(?:\\r?\\n|$)|\\z)")
+    private val citationMarker = Regex("\uE000([0-9]+)\uE001")
     private val syntax = Regex(
         """(?m)//[^\r\n]*|#[^\r\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:class|def|fn|function|let|const|var|val|new|if|else|while|for|return|import|from|public|private|select|SELECT|FROM|where|WHERE|true|false|null|None|True|False)\b|\b\d+(?:\.\d+)?\b"""
     )
 
-    fun render(container: LinearLayout, source: String, citations: List<ChatSource> = emptyList()) {
+    fun render(container: LinearLayout, source: String, citations: List<ChatSource> = emptyList(),
+               fontSize: Int = 16, color: Int = 0xff0f1115.toInt(), linksEnabled: Boolean = true) {
         container.removeAllViews()
         var cursor = 0
         val text = StringBuilder(source)
-        citations.withIndex().sortedByDescending { it.value.end }.forEach { (index, citation) ->
-            val count = source.codePointCount(0, source.length)
+        val count = source.codePointCount(0, source.length)
+        citations.withIndex().sortedWith(compareByDescending<IndexedValue<ChatSource>> { it.value.end }
+            .thenByDescending { it.index }).forEach { (index, citation) ->
             if (citation.end in 1..count && citation.url.startsWithHttp()) {
-                val url = citation.url.replace("<", "%3C").replace(">", "%3E")
-                text.insert(source.offsetByCodePoints(0, citation.end), " [${index + 1}](<$url>)")
+                text.insert(source.offsetByCodePoints(0, citation.end), "\uE000${index}\uE001")
             }
         }
         for (block in fences.findAll(text)) {
-            paragraph(container, text.substring(cursor, block.range.first))
+            paragraph(container, text.substring(cursor, block.range.first), citations, fontSize, color, linksEnabled)
             code(container, block.groupValues[2].trim().substringBefore(' '), block.groupValues[3].trimEnd('\n'))
             cursor = block.range.last + 1
         }
-        paragraph(container, text.substring(cursor))
+        paragraph(container, text.substring(cursor), citations, fontSize, color, linksEnabled)
     }
 
-    private fun paragraph(container: LinearLayout, markdown: String) {
+    private fun paragraph(container: LinearLayout, markdown: String, citations: List<ChatSource>,
+                          fontSize: Int, color: Int, linksEnabled: Boolean) {
         if (markdown.isBlank()) return
-        val view = text(16).apply {
+        val view = text(fontSize).apply {
             setLineSpacing(dp(5).toFloat(), 1f)
+            setTextColor(color)
             movementMethod = LinkMovementMethod.getInstance()
             setTextIsSelectable(true)
         }
         container.addView(view)
-        markwon.setMarkdown(view, markdown.trim())
+        val parsed = markwon.toMarkdown(markdown.trim())
+        if (citations.isEmpty() && linksEnabled) {
+            markwon.setParsedMarkdown(view, parsed)
+            return
+        }
+        val text = SpannableStringBuilder(parsed)
+        if (!linksEnabled) text.getSpans(0, text.length, ClickableSpan::class.java).forEach(text::removeSpan)
+        val numbers = citations.filter { it.end > 0 }.map { it.url }.distinct()
+        citationMarker.findAll(parsed).toList().asReversed().forEach { marker ->
+            val index = marker.groupValues[1].toIntOrNull() ?: return@forEach
+            val source = citations.getOrNull(index)?.takeIf { it.url.startsWithHttp() } ?: return@forEach
+            val label = (numbers.indexOf(source.url) + 1).toString()
+            val start = marker.range.first
+            text.replace(start, marker.range.last + 1, label)
+            text.setSpan(CitationBadge(label), start, start + label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.setSpan(object : ClickableSpan() {
+                override fun onClick(widget: android.view.View) {
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.url))) }
+                }
+            }, start, start + label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        markwon.setParsedMarkdown(view, text)
+    }
+
+    private inner class CitationBadge(private val label: String) : ReplacementSpan() {
+        override fun getSize(paint: Paint, text: CharSequence, start: Int, end: Int,
+                             metrics: Paint.FontMetricsInt?): Int = dp(5 + maxOf(1, label.length) * 5)
+
+        override fun draw(canvas: Canvas, text: CharSequence, start: Int, end: Int,
+                          x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {
+            val badge = Paint(paint).apply {
+                color = 0xfff0f1f3.toInt()
+                isUnderlineText = false
+            }
+            val width = getSize(paint, text, start, end, null)
+            val upper = y - dp(16).toFloat()
+            canvas.drawRoundRect(x + dp(1), upper, x + width, upper + dp(13), dp(7).toFloat(), dp(7).toFloat(), badge)
+            badge.color = 0xff656d77.toInt()
+            badge.textSize = dp(9).toFloat()
+            badge.textAlign = Paint.Align.CENTER
+            canvas.drawText(label, x + width / 2f, upper + dp(10), badge)
+        }
     }
 
     private fun code(container: LinearLayout, language: String, source: String) {

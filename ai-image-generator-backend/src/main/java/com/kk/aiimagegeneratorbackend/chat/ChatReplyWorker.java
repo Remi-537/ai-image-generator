@@ -20,12 +20,15 @@ import org.springframework.stereotype.Component;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import com.kk.aiimagegeneratorbackend.mapper.ChatMapper;
 import com.kk.aiimagegeneratorbackend.model.Chat.Attachment;
 import com.kk.aiimagegeneratorbackend.model.Chat.Message;
 import com.kk.aiimagegeneratorbackend.model.Chat.Reply;
+import com.kk.aiimagegeneratorbackend.model.Chat.Source;
 import com.kk.aiimagegeneratorbackend.model.Chat.Status;
+import com.kk.aiimagegeneratorbackend.model.Chat.ToolStep;
 
 @Slf4j
 @Component
@@ -100,11 +103,7 @@ public class ChatReplyWorker {
             if (!isRunning(reply, run)) return;
             var result = provider.complete(input, continuation, piece -> progress(reply, run, piece),
                     piece -> reasoning(reply, run, piece), step -> tool(reply, run, step), run::attach);
-            if (run.reasoningReceived) result.details().put("reasoning_received", true);
-            if (!run.continuedFrom.isEmpty()) result.details().put("continued_from", run.continuedFrom);
-            if (!run.thought.isEmpty()) result.details().put("visible_reasoning", run.thought.toString());
-            if (!run.steps.isEmpty()) result.details().set("tool_steps", json.valueToTree(run.steps.values()));
-            if (!run.toolSources.isEmpty()) result.details().set("tool_sources", json.valueToTree(run.toolSources.values()));
+            writeProgressDetails(result.details(), run);
             if (mapper.saveReply(reply.id(), Status.SUCCEEDED, run.answer.toString(), result.details().toString(), null,
                     System.currentTimeMillis()) == 1) {
                 log.info("对话回复 {} 已生成，耗时 {} 毫秒，输入令牌 {}，输出令牌 {}", reply.id(),
@@ -127,6 +126,9 @@ public class ChatReplyWorker {
     private void progress(Reply reply, Running run, String piece) {
         run.answer.append(piece);
         long now = System.currentTimeMillis();
+        if (run.thinkingStartedAt > 0 && run.thinkingEndedAt == 0 && !piece.isBlank()) {
+            run.thinkingEndedAt = now;
+        }
         if (now - run.publishedAt >= 200) {
             publishProgress(reply, run, now);
         }
@@ -134,43 +136,61 @@ public class ChatReplyWorker {
 
     private void reasoning(Reply reply, Running run, String piece) {
         if (!reply.thinking()) return;
+        long now = System.currentTimeMillis();
+        if (run.thinkingStartedAt == 0) run.thinkingStartedAt = now;
         run.thought.append(piece);
         if (!run.thought.toString().isBlank()
-                && (!run.reasoningReceived || System.currentTimeMillis() - run.publishedAt >= 300)) {
+                && (!run.reasoningReceived || now - run.publishedAt >= 300)) {
             run.reasoningReceived = true;
-            publishProgress(reply, run, System.currentTimeMillis());
+            publishProgress(reply, run, now);
         }
     }
 
     private void tool(Reply reply, Running run, JsonNode step) {
         String type = step.path("type").asText("");
-        if (type.equals("step_reasoning_done") && !run.thought.isEmpty()) {
-            run.thought.append("\n\n");
+        int group = step.path("step").asInt(0);
+        long now = System.currentTimeMillis();
+        if (reply.thinking() && run.thinkingStartedAt == 0) run.thinkingStartedAt = now;
+        if (type.equals("step_reasoning_done")) {
+            String segment = run.thought.substring(run.thoughtStart).strip();
+            if (!segment.isEmpty()) {
+                run.completedThoughts.put(group, segment);
+                run.thought.append("\n\n");
+            }
+            run.thoughtStart = run.thought.length();
+            run.nextThoughtGroup = group + 1;
+            return;
         }
         if (!type.equals("call_started") && !type.equals("call_completed")) return;
         JsonNode call = step.path("call");
         JsonNode action = call.path("action");
-        String name = call.path("type").asText("");
-        String key = step.path("step").asText("") + ":" + call.path("index").asText("") + ":" + call.path("id").asText("");
+        String key = group + ":" + call.path("index").asText("");
+        ToolStep previous = run.steps.get(key);
+        String name = call.path("type").asText(previous == null ? "" : previous.name());
+        String actionType = action.path("type").asText(previous == null ? "" : previous.action());
         String query = action.path("query").asText("");
         if (query.isEmpty() && action.path("queries").isArray()) {
             List<String> queries = new ArrayList<>();
             action.path("queries").forEach(value -> queries.add(value.asText("")));
             query = String.join("、", queries);
         }
-        var previous = run.steps.getOrDefault(key, Map.of());
-        if (query.isEmpty()) query = previous.getOrDefault("query", "");
-        run.steps.put(key, Map.of("type", type, "name", name,
-                "query", query, "url", action.path("url").asText(previous.getOrDefault("url", ""))));
-        call.path("sources").forEach(source -> addToolSource(run, source));
-        addToolSource(run, call.path("page"));
-        publishProgress(reply, run, System.currentTimeMillis());
+        if (query.isEmpty() && previous != null) query = previous.query();
+        String url = action.path("url").asText(previous == null ? "" : previous.url());
+        List<Source> results = new ArrayList<>();
+        call.path("sources").forEach(source -> addToolSource(run, results, source));
+        addToolSource(run, results, call.path("page"));
+        String resultStatus = call.path("status").asText(call.hasNonNull("error") ? "failed" : "");
+        run.steps.put(key, new ToolStep(type, name, query, url, group, actionType, resultStatus, results));
+        publishProgress(reply, run, now);
     }
 
-    private void addToolSource(Running run, JsonNode source) {
+    private void addToolSource(Running run, List<Source> results, JsonNode source) {
         String url = source.path("url").asText("");
         if (url.startsWith("https://") || url.startsWith("http://")) {
-            run.toolSources.put(url, Map.of("url", url, "title", source.path("title").asText("")));
+            Source item = new Source(url, source.path("title").asText(""), 0, 0,
+                    source.path("site_name").asText(""), source.path("site_icon").asText(""), source.path("snippet").asText(""));
+            results.add(item);
+            run.toolSources.merge(url, item, (before, after) -> after.icon().isBlank() ? before : after);
         }
     }
 
@@ -183,14 +203,24 @@ public class ChatReplyWorker {
 
     private String progressDetails(Running run) {
         var details = json.createObjectNode();
+        writeProgressDetails(details, run);
+        return details.isEmpty() ? null : details.toString();
+    }
+
+    private void writeProgressDetails(ObjectNode details, Running run) {
         if (!run.continuedFrom.isEmpty()) details.put("continued_from", run.continuedFrom);
         if (run.reasoningReceived) {
             details.put("reasoning_received", true);
             details.put("visible_reasoning", run.thought.toString());
         }
+        if (run.thinkingStartedAt > 0) details.put("thinking_started_at", run.thinkingStartedAt);
+        if (run.thinkingEndedAt > 0) details.put("thinking_ended_at", run.thinkingEndedAt);
+        Map<Integer, String> thoughts = new LinkedHashMap<>(run.completedThoughts);
+        String fragment = run.thought.substring(run.thoughtStart).strip();
+        if (!fragment.isEmpty()) thoughts.put(run.nextThoughtGroup, fragment);
+        if (!thoughts.isEmpty()) details.set("thought_blocks", json.valueToTree(thoughts));
         if (!run.steps.isEmpty()) details.set("tool_steps", json.valueToTree(run.steps.values()));
         if (!run.toolSources.isEmpty()) details.set("tool_sources", json.valueToTree(run.toolSources.values()));
-        return details.isEmpty() ? null : details.toString();
     }
 
     private boolean isRunning(Reply reply, Running run) {
@@ -278,11 +308,16 @@ public class ChatReplyWorker {
         private final String conversationId;
         private final StringBuilder answer = new StringBuilder();
         private final StringBuilder thought = new StringBuilder();
-        private final Map<String, Map<String, String>> steps = new LinkedHashMap<>();
-        private final Map<String, Map<String, String>> toolSources = new LinkedHashMap<>();
+        private final Map<String, ToolStep> steps = new LinkedHashMap<>();
+        private final Map<String, Source> toolSources = new LinkedHashMap<>();
+        private final Map<Integer, String> completedThoughts = new LinkedHashMap<>();
         private volatile InputStream stream;
         private volatile boolean cancelled;
         private boolean reasoningReceived;
+        private int thoughtStart;
+        private int nextThoughtGroup;
+        private long thinkingStartedAt;
+        private long thinkingEndedAt;
         private String continuedFrom = "";
         private long publishedAt;
 

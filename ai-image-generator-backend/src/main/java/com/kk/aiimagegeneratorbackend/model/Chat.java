@@ -65,13 +65,19 @@ public final class Chat {
 
     public record ReplyView(String replyId, int version, Status status, String text, List<Source> sources,
                             String errorCode, long revision, boolean thinking, boolean search, boolean reasoningReceived,
-                            String reasoning, List<ToolStep> steps, boolean canContinue) {
+                            String reasoning, List<ToolStep> steps, boolean canContinue,
+                            Long thinkingMillis, List<ProcessStep> process) {
     }
 
-    public record ToolStep(String type, String name, String query, String url) {
+    public record ToolStep(String type, String name, String query, String url,
+                           int group, String action, String status, List<Source> results) {
     }
 
-    public record Source(String url, String title, int startIndex, int endIndex) {
+    public record ProcessStep(String kind, String state, String text, List<Source> sources) {
+    }
+
+    public record Source(String url, String title, int startIndex, int endIndex,
+                         String siteName, String icon, String snippet) {
     }
 
     public record Submitted(String messageId, String replyId, Status status) {

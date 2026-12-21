@@ -7,8 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -17,8 +19,13 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.util.TypedValue
+import android.util.LruCache
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -44,7 +51,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.widget.doAfterTextChanged
 
 import java.net.HttpURLConnection
+import java.net.URI
+import java.lang.ref.WeakReference
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 import org.json.JSONArray
@@ -137,7 +147,11 @@ internal class ChatScreen(
     private val conversations = mutableListOf<ChatConversation>()
     private val turns = mutableListOf<ChatTurn>()
     private val replyLabels = mutableMapOf<String, LinearLayout>()
-    private val reasoningOpen = mutableSetOf<String>()
+    private val reasoningOpen = mutableMapOf<String, Boolean>()
+    private val sourceIcons = LruCache<String, Bitmap>(64)
+    private val sourceIconLoads = mutableMapOf<String, MutableList<WeakReference<ImageView>>>()
+    private val unavailableIcons = mutableSetOf<String>()
+    private val sourceIconRequests = Executors.newFixedThreadPool(2)
     private val turnViews = mutableMapOf<String, View>()
     private val pendingAttachments = mutableListOf<PendingAttachment>()
     private val uploadOrders = mutableMapOf<String, Int>()
@@ -989,34 +1003,182 @@ internal class ChatScreen(
 
     private fun renderReplyContent(target: LinearLayout, reply: ChatReply) {
         target.removeAllViews()
-        if (reply.reasoning.isNotBlank() || reply.steps.isNotEmpty()) {
-            val details = column().apply { setPadding(dp(10), dp(3), 0, dp(8)) }
-            val expanded = reply.id in reasoningOpen
-            val title = if (reply.reasoning.isNotBlank()) "深度思考" else "联网过程"
-            target.addView(label("$title ${if (expanded) "⌄" else "›"}", 13, muted).apply {
-                setPadding(0, dp(4), 0, dp(6))
-                setOnClickListener {
-                    if (expanded) reasoningOpen.remove(reply.id) else reasoningOpen.add(reply.id)
-                    renderReplyContent(target, reply)
-                }
-            })
-            if (expanded) {
-                if (reply.reasoning.isNotBlank()) {
-                    markdown.render(details, reply.reasoning)
-                }
-                reply.steps.forEach { details.addView(label(it, 13, muted)) }
-                target.addView(details)
+        val process = reply.process.ifEmpty {
+            buildList {
+                if (reply.reasoning.isNotBlank()) add(ChatProcessStep("thinking", "", reply.reasoning, emptyList()))
+                reply.steps.forEach { add(ChatProcessStep("search", "", it, emptyList())) }
             }
         }
+        val hasThinking = reply.thinking || process.any { it.kind == "thinking" }
+        val showProcess = process.isNotEmpty() || (reply.pending && hasThinking)
+        if (showProcess) renderProcess(target, reply, process, hasThinking)
         if (reply.text.isNotBlank()) target.addView(column().apply { markdown.render(this, reply.text, reply.sources) })
         if (reply.text.isBlank() || reply.status == "FAILED" || reply.status == "STOPPED" || reply.status == "INTERRUPTED") {
-            if (reply.pending) {
+            if (reply.pending && !showProcess) {
                 target.addView(row().apply {
                     addView(ProgressBar(context), LinearLayout.LayoutParams(dp(17), dp(17)).apply { marginEnd = dp(8) })
                     addView(label(replyText(reply), 13, replyColor(reply)))
                 })
-            } else {
+            } else if (!reply.pending) {
                 target.addView(label(replyText(reply), 13, muted))
+            }
+        }
+    }
+
+    private fun renderProcess(target: LinearLayout, reply: ChatReply, process: List<ChatProcessStep>, thinking: Boolean) {
+        val area = column().apply { setPadding(0, 0, 0, dp(10)) }
+        val expanded = reasoningOpen[reply.id] ?: reply.pending
+        if (thinking) {
+            val last = process.lastOrNull()
+            val title = when {
+                reply.pending && reply.text.isBlank() && last?.state == "pending" ->
+                    if (last.kind == "browse") "正在浏览网页" else "正在搜索"
+                reply.pending && reply.text.isBlank() -> "正在思考"
+                reply.thinkingMillis != null -> "已思考（用时 ${maxOf(1, (reply.thinkingMillis + 500) / 1000)} 秒）"
+                else -> "已思考"
+            }
+            area.addView(row().apply {
+                minimumHeight = dp(34)
+                addView(processIcon(R.drawable.ic_chat_think, blue))
+                addView(label(title, 16, muted).apply { setPadding(dp(6), 0, dp(5), 0) })
+                addView(processIcon(R.drawable.ic_chat_chevron).apply { rotation = if (expanded) 90f else 0f })
+                contentDescription = title + if (expanded) "，收起过程" else "，展开过程"
+                setOnClickListener {
+                    reasoningOpen[reply.id] = !expanded
+                    renderReplyContent(target, reply)
+                }
+            })
+        }
+        if (!thinking || expanded) {
+            process.forEachIndexed { index, step ->
+                when (step.kind) {
+                    "thinking" -> area.addView(thoughtRow(step.text, reply.pending && reply.text.isBlank() && index == process.lastIndex))
+                    "browse" -> area.addView(browseRow(step))
+                    else -> area.addView(searchRow(step))
+                }
+            }
+        }
+        target.addView(area)
+    }
+
+    private fun thoughtRow(content: String, active: Boolean) = object : FrameLayout(context) {
+        private val rail = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            rail.color = 0xffdfe2e7.toInt()
+            canvas.drawRect(dp(7).toFloat(), dp(22).toFloat(), dp(8).toFloat(), height.toFloat(), rail)
+            rail.color = if (active) blue else 0xff858d98.toInt()
+            canvas.drawCircle(dp(7).toFloat() + 0.5f, dp(15).toFloat(), dp(2).toFloat(), rail)
+        }
+    }.apply {
+        setWillNotDraw(false)
+        addView(column().apply {
+            setPadding(dp(22), dp(4), 0, dp(5))
+            markdown.render(this, content, fontSize = 14, color = muted, linksEnabled = false)
+        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
+
+    private fun searchRow(step: ChatProcessStep) = row().apply {
+        val title = when (step.state) {
+            "pending" -> if (step.text.isBlank()) "正在搜索" else "正在搜索 ${step.text}"
+            "failed" -> "搜索失败"
+            "stopped" -> "搜索已停止"
+            else -> if (step.sources.isNotEmpty()) "搜索到 ${step.sources.size} 个网页" else step.text.ifBlank { "未找到网页" }
+        }
+        minimumHeight = dp(32)
+        addView(processIcon(R.drawable.ic_chat_magnifier))
+        addView(label(title, 14, muted).apply {
+            setPadding(dp(6), 0, dp(5), 0)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { weight = if (step.state == "pending") 1f else 0f })
+        if (step.sources.isNotEmpty() && step.state != "pending") {
+            addSourceMarks(this, step.sources)
+            setOnClickListener { showSources(step.sources) }
+        }
+    }
+
+    private fun browseRow(step: ChatProcessStep) = row().apply {
+        gravity = Gravity.TOP
+        setPadding(0, dp(5), 0, dp(5))
+        addView(processIcon(R.drawable.ic_chat_document), LinearLayout.LayoutParams(dp(16), dp(16)).apply { topMargin = dp(3) })
+        val caption = when (step.state) {
+            "pending" -> "正在浏览网页"
+            "failed" -> "网页浏览失败"
+            "stopped" -> "浏览已停止"
+            else -> "浏览 ${step.sources.size} 个页面"
+        }
+        val links = SpannableStringBuilder(caption)
+        step.sources.filter { it.url.startsWithHttp() }.forEach { source ->
+            links.append("  ")
+            val start = links.length
+            links.append(source.title.ifBlank { source.url }).append(" ↗")
+            links.setSpan(object : ClickableSpan() {
+                override fun onClick(widget: View) = openSource(source.url)
+
+                override fun updateDrawState(ds: android.text.TextPaint) {
+                    ds.color = muted
+                    ds.isUnderlineText = true
+                }
+            }, start, links.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        addView(label("", 14, muted).apply {
+            text = links
+            movementMethod = LinkMovementMethod.getInstance()
+            setPadding(dp(6), 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+    }
+
+    private fun processIcon(resource: Int, color: Int = muted) = ImageView(context).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
+        setImageResource(resource)
+        imageTintList = ColorStateList.valueOf(color)
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun addSourceMarks(target: LinearLayout, sources: List<ChatSource>) {
+        sources.take(4).forEachIndexed { index, source ->
+            val view = ImageView(context).apply {
+                setImageResource(R.drawable.ic_chat_source_link)
+                background = rounded(0xfff0f2f5.toInt(), 9)
+                clipToOutline = true
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            target.addView(view, LinearLayout.LayoutParams(dp(16), dp(16)).apply {
+                if (index > 0) marginStart = -dp(3)
+            })
+            val url = source.icon
+            if (!url.startsWith("https://") || url in unavailableIcons) return@forEachIndexed
+            sourceIcons.get(url)?.let { bitmap ->
+                view.setImageBitmap(bitmap)
+                return@forEachIndexed
+            }
+            val requesting = sourceIconLoads[url]
+            if (requesting != null) {
+                requesting.add(WeakReference(view))
+                return@forEachIndexed
+            }
+            sourceIconLoads[url] = mutableListOf(WeakReference(view))
+            sourceIconRequests.execute {
+                val bitmap = runCatching {
+                    val connection = URI.create(url).toURL().openConnection() as HttpURLConnection
+                    try {
+                        connection.connectTimeout = 3000
+                        connection.readTimeout = 3000
+                        connection.inputStream.use(BitmapFactory::decodeStream)
+                    } finally {
+                        connection.disconnect()
+                    }
+                }.getOrNull()
+                post {
+                    val views = sourceIconLoads.remove(url).orEmpty()
+                    if (bitmap == null) unavailableIcons.add(url) else {
+                        sourceIcons.put(url, bitmap)
+                        views.forEach { it.get()?.setImageBitmap(bitmap) }
+                    }
+                }
             }
         }
     }
@@ -1045,10 +1207,13 @@ internal class ChatScreen(
     private fun showSources(sources: List<ChatSource>) {
         AlertDialog.Builder(context).setTitle("来源")
             .setItems(sources.map { it.title.ifBlank { it.url } }.toTypedArray()) { _, index ->
-                val url = sources[index].url
-                if (url.startsWithHttp()) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                    .onFailure { feedback("无法打开链接") }
+                openSource(sources[index].url)
             }.setNegativeButton("关闭", null).show()
+    }
+
+    private fun openSource(url: String) {
+        if (url.startsWithHttp()) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { feedback("无法打开链接") }
     }
 
     private fun branchSwitcher(index: Int, count: Int, title: String, choose: (Int) -> Unit) = row().apply {
@@ -1473,6 +1638,7 @@ internal class ChatScreen(
 
     override fun onDetachedFromWindow() {
         pause()
+        sourceIconRequests.shutdownNow()
         drawerMotion?.cancel()
         blurred.setImageDrawable(null)
         super.onDetachedFromWindow()

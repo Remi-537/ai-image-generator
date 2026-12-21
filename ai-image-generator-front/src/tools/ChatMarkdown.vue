@@ -1,15 +1,31 @@
 <script setup lang="ts">
-import { computed, useId } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 
 import 'katex/dist/katex.min.css'
 import 'highlight.js/styles/github.css'
 
 import { renderChatMarkdown } from './chatMarkdown'
+import type { Source } from './chatReply'
 
-const props = defineProps<{ text: string; sources?: { url: string; title: string; endIndex: number }[] }>()
-const rendered = computed(() => renderChatMarkdown(props.text, props.sources))
+defineOptions({ inheritAttrs: false })
+const props = defineProps<{ text: string; sources?: Source[]; disableLinks?: boolean }>()
+const rendered = computed(() => renderChatMarkdown(props.text, props.sources, props.disableLinks))
+const preview = ref<{ source: Source; left: number; bottom: number }>()
+watch(rendered, () => { preview.value = undefined })
 const instance = useId().replaceAll(':', '-')
 let diagramSequence = 0
+
+function showCitation(event: Event) {
+  const link = (event.target as Element).closest<HTMLElement>('.chat-citation')
+  const source = link && props.sources?.[Number(link.dataset.citation)]
+  if (!link || !source) return
+  const bounds = link.getBoundingClientRect()
+  preview.value = {
+    source,
+    left: Math.max(8, Math.min(bounds.left, window.innerWidth - 300)),
+    bottom: window.innerHeight - bounds.top + 6,
+  }
+}
 
 async function action(event: MouseEvent) {
   const button = (event.target as Element).closest<HTMLButtonElement>('button')
@@ -52,5 +68,14 @@ async function action(event: MouseEvent) {
 </script>
 
 <template>
-  <div class="chat-markdown" v-html="rendered.html" @click="action"></div>
+  <div class="chat-markdown" v-bind="$attrs" v-html="rendered.html" @click="action" @pointerover="showCitation" @focusin="showCitation"
+    @pointerout="preview = undefined" @focusout="preview = undefined"></div>
+  <Teleport to="body">
+    <div v-if="preview" class="chat-citation-preview" aria-hidden="true"
+      :style="{ left: preview.left + 'px', bottom: preview.bottom + 'px' }">
+      <span>{{ preview.source.siteName || preview.source.url }}</span>
+      <strong>{{ preview.source.title || preview.source.url }}</strong>
+      <p v-if="preview.source.snippet">{{ preview.source.snippet }}</p>
+    </div>
+  </Teleport>
 </template>

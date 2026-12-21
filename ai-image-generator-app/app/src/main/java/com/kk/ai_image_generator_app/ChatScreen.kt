@@ -644,6 +644,9 @@ internal class ChatScreen(
         if (selected != null) action(selected) else request(repository::create, {
             conversation = it.id
             repository.remember(it.id)
+            repository.saveDraft(it.id, input.text.toString())
+            repository.saveDraft(null, "")
+            drafts.remove(null)
             conversations.add(0, it)
             action(it.id)
         }, ::sendFailed)
@@ -674,7 +677,11 @@ internal class ChatScreen(
         epoch++
         cancelVoice()
         stopAudio()
-        drafts[conversation] = draftFiles.toList() to draftPhotos.toList()
+        if (conversation != null) drafts[conversation] = draftFiles.toList() to draftPhotos.toList()
+        if (selected == null) {
+            repository.saveDraft(null, "")
+            drafts.remove(null)
+        }
         stopWatching()
         removeCallbacks(pollImages)
         removeCallbacks(refreshReply)

@@ -65,6 +65,7 @@ const lightbox = ref<InstanceType<typeof ImageLightbox>>()
 const desktop = window.matchMedia('(min-width: 768px)')
 const historyOpen = ref(desktop.matches)
 const activeChatKey = 'curtain-chat:' + props.employeeId
+const draftKey = (id: string) => activeChatKey + ':draft:' + id
 const drafts = new Map<string, { attachments: Attachment[]; assets: string[]; mode: ChatMode }>()
 const title = computed(() => conversations.value.find(chat => chat.id === selected.value)?.title || 'AI 对话')
 const running = computed(() => messages.value.flatMap(message => message.replies)
@@ -97,17 +98,21 @@ function saveDraft() {
 
 function restoreDraft() {
   const draft = drafts.get(selected.value)
-  text.value = sessionStorage.getItem(activeChatKey + ':draft:' + selected.value) ?? ''
+  text.value = sessionStorage.getItem(draftKey(selected.value)) ?? ''
   attachments.value = [...draft?.attachments ?? []]
   imageAssets.value = [...draft?.assets ?? []]
   pendingFiles.value = []
   mode.value = draft?.mode ?? 'chat'
 }
 
-watch(text, value => {
-  const key = activeChatKey + ':draft:' + selected.value
+function saveDraftText(id: string, value: string) {
+  const key = draftKey(id)
   if (value) sessionStorage.setItem(key, value)
   else sessionStorage.removeItem(key)
+}
+
+watch(text, value => {
+  saveDraftText(selected.value, value)
   if (composer.value) {
     composer.value.style.height = 'auto'
     composer.value.style.height = Math.min(composer.value.scrollHeight, 180) + 'px'
@@ -141,8 +146,11 @@ function newChat() {
   if (busy.value || uploading.value || modeBusy.value || voice.value !== 'idle') return
   if (!desktop.matches) historyOpen.value = false
   watchReply?.abort()
+  window.clearTimeout(pictureTimer)
   stopAudio()
-  saveDraft()
+  if (selected.value) saveDraft()
+  drafts.delete('')
+  saveDraftText('', '')
   loadId++
   selected.value = ''
   localStorage.removeItem(activeChatKey)
@@ -284,13 +292,21 @@ function changeFamily() {
   if (ratioFamily.value !== 'original' && orientation.value === 'source') orientation.value = 'landscape'
 }
 
+async function ensureConversation() {
+  if (selected.value) return selected.value
+  const created = await json<Conversation>(props.request, '/chat/conversations', payload('POST', {}))
+  selected.value = created.id
+  localStorage.setItem(activeChatKey, created.id)
+  // 首次发送失败时，草稿仍归属于已经创建的会话。
+  saveDraftText(created.id, text.value)
+  saveDraftText('', '')
+  drafts.delete('')
+  conversations.value.unshift(created)
+  return created.id
+}
+
 async function sendImage(original?: ChatImage, revisedText?: string) {
-  if (!selected.value) {
-    const created = await json<Conversation>(props.request, '/chat/conversations', payload('POST', {}))
-    selected.value = created.id
-    localStorage.setItem(activeChatKey, created.id)
-    conversations.value.unshift(created)
-  }
+  const id = await ensureConversation()
   const body = {
     text: revisedText ?? original?.prompt ?? text.value,
     assetIds: original ? [] : imageAssets.value,
@@ -298,9 +314,9 @@ async function sendImage(original?: ChatImage, revisedText?: string) {
     ratio: original?.ratio || ratio.value,
     resolution: original?.resolution || resolution.value,
   }
-  const signature = JSON.stringify([selected.value, body])
+  const signature = JSON.stringify([id, body])
   if (lastDraft?.signature !== signature) lastDraft = { signature, requestId: requestId() }
-  const submitted = await json<ChatImage>(props.request, '/chat/conversations/' + selected.value + '/images',
+  const submitted = await json<ChatImage>(props.request, '/chat/conversations/' + id + '/images',
     payload('POST', { ...body, clientRequestId: lastDraft.requestId }))
   lastDraft = undefined
   if (original) {
@@ -316,7 +332,7 @@ async function sendImage(original?: ChatImage, revisedText?: string) {
     text.value = ''
     imageAssets.value = []
   }
-  await open(selected.value, false, !!original)
+  await open(id, false, !!original)
   void list()
 }
 
@@ -399,23 +415,19 @@ async function send() {
       await sendImage()
       return
     }
-    if (!selected.value) {
-      const created = await json<Conversation>(props.request, '/chat/conversations', payload('POST', {}))
-      selected.value = created.id
-      conversations.value.unshift(created)
-    }
+    const id = await ensureConversation()
     const body = {
       text: text.value, attachmentIds: attachments.value.map(file => file.attachmentId),
       thinking: thinking.value, search: search.value,
     }
-    const signature = JSON.stringify([selected.value, body])
+    const signature = JSON.stringify([id, body])
     if (lastDraft?.signature !== signature) lastDraft = { signature, requestId: requestId() }
-    await json(props.request, '/chat/conversations/' + selected.value + '/messages',
+    await json(props.request, '/chat/conversations/' + id + '/messages',
       payload('POST', { ...body, clientRequestId: lastDraft.requestId }))
     lastDraft = undefined
     text.value = ''
     attachments.value = []
-    await open(selected.value, false)
+    await open(id, false)
     void list()
   } catch (cause) {
     error.value = errorText(cause)
